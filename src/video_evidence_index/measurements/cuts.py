@@ -177,16 +177,14 @@ class CutMeasurer:
             previous = next(frame_iter, None)
             while previous is not None:
                 timestamp, frame = previous
-                gray = _to_gray(frame)
                 current = next(frame_iter, None)
                 if current is None:
                     break
                 next_timestamp, next_frame = current
-                next_gray = _to_gray(next_frame)
-                pairs.append((timestamp, next_timestamp, gray, next_gray))
+                pairs.append((timestamp, next_timestamp, frame, next_frame))
                 previous = current
-            for start_time, end_time, from_gray, to_gray in pairs:
-                difference = _mean_abs_diff(from_gray, to_gray)
+            for start_time, end_time, from_frame, to_frame in pairs:
+                difference = _mean_abs_diff(from_frame, to_frame)
                 if difference > frame_diff_threshold:
                     events.append({"kind": "cut", "start": end_time, "end": end_time})
 
@@ -203,14 +201,14 @@ class CutMeasurer:
                 if current_window:
                     windows.append(current_window)
                 for window_pairs in windows:
-                    diffs = [_mean_abs_diff(from_gray, to_gray) for _, _, from_gray, to_gray in window_pairs]
+                    diffs = [_mean_abs_diff(from_frame, to_frame) for _, _, from_frame, to_frame in window_pairs]
                     window_max = max(diffs) if diffs else 0.0
                     window_mean = sum(diffs) / len(diffs) if diffs else 0.0
                     if window_mean > fade_energy_threshold and window_max < frame_diff_threshold:
                         first_frame = window_pairs[0][0]
                         last_frame = window_pairs[-1][1]
-                        before_gray = window_pairs[0][2]
-                        after_gray = window_pairs[-1][3]
+                        before_gray = _to_gray(window_pairs[0][2])
+                        after_gray = _to_gray(window_pairs[-1][3])
                         before_luma = float(before_gray.mean()) if before_gray.size else 0.0
                         after_luma = float(after_gray.mean()) if after_gray.size else 0.0
                         kind = "dissolve" if before_luma > DEFAULT_BLACK_LUMA_THRESHOLD and after_luma > DEFAULT_BLACK_LUMA_THRESHOLD else "fade"
