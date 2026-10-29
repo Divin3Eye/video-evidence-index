@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from video_evidence_index.measurements.cuts import events_from_measurements, shot_boundaries_from_events
+from video_evidence_index.measurements.cuts import CutMeasurer, events_from_measurements, shot_boundaries_from_events
 from video_evidence_index.measurements.saliency import SaliencyMeasurer
 from video_evidence_index.models.base import Confidence, DeterministicProvenance, Measurement
 from video_evidence_index.utils import media

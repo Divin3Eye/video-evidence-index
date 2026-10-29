@@ -7,7 +7,7 @@ from typing import Any
 import cv2
 import numpy as np
 
-from video_evidence_index.measurements.cuts import events_from_measurements, shot_boundaries_from_events
+from video_evidence_index.measurements.cuts import CutMeasurer, events_from_measurements, shot_boundaries_from_events
 from video_evidence_index.models.base import Confidence, DeterministicProvenance, Measurement
 from video_evidence_index.utils import media
 
@@ -67,9 +67,9 @@ def _dominant_color_hex(frame: np.ndarray, levels: int) -> str:
     codes = quantized[:, :, 0] * (levels * levels) + quantized[:, :, 1] * levels + quantized[:, :, 2]
     counts = np.bincount(codes.ravel(), minlength=levels * levels * levels)
     best_code = int(np.argmax(counts))
-    blue = int(best_code // (levels * levels))
+    red = int(best_code // (levels * levels))
     green = int((best_code // levels) % levels)
-    red = int(best_code % levels)
+    blue = int(best_code % levels)
     return f"#{min(255, red * step):02x}{min(255, green * step):02x}{min(255, blue * step):02x}"
 
 

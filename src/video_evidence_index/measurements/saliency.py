@@ -131,7 +131,9 @@ class SaliencyMeasurer:
         while current_frame is not None:
             timestamp, frame = current_frame
             gray = frame[:, :, 0] * 0.299 + frame[:, :, 1] * 0.587 + frame[:, :, 2] * 0.114
-            saliency_map = _spectral_residual(gray)
+            luma_mean = float(np.mean(gray)) if gray.size else 0.0
+            luma_std = float(np.std(gray)) if gray.size else 0.0
+            saliency_map = _spectral_residual(gray) if luma_std >= 1.0 else np.zeros((0, 0), dtype=np.float32)
             max_saliency = float(np.max(saliency_map)) if saliency_map.size else 0.0
             mean_saliency = float(np.mean(saliency_map)) if saliency_map.size else 0.0
             regions = _standout_regions(saliency_map, saliency_threshold) if max_saliency > 0.0 else []

@@ -4,10 +4,15 @@ numpy>=1.26,<3
 pillow>=10.4,<12
 jsonschema>=4.23,<5
 
+# Core deterministic measurement dependencies (non-ML measurement layer).
+opencv-python-headless>=4.9,<5
+librosa>=0.10,<2
+soundfile>=0.12,<0.14
+scipy>=1.11,<2
+pyscenedetect>=0.6.1,<1
+
 # Optional model backends and storage adapters. Installed opt-in so the offline
 # skeleton (and its tests) run without heavy ML dependencies or GPU access; the
 # pipeline falls back to documented stubs when these are unavailable.
-opencv-python-headless>=4.9,<5 ; extra == "vision"
-pyscenedetect>=0.6.1,<1 ; extra == "scenemodel"
 faster-whisper>=1.0.0,<2 ; extra == "asr"
 qdrant-client>=1.9.0,<2 ; extra == "vector"

@@ -17,7 +17,6 @@ from video_evidence_index.utils import media
 
 DEFAULT_WINDOW_SECONDS = 1.0
 DEFAULT_SILENCE_RMS_THRESHOLD = 0.005
-DEFAULT_ONSET_DISTANCE_SECONDS = 0.05
 AUDIO_VERSION = "1.0.0"
 EBUR128_LUFS_PATTERN = re.compile(r"\bI:\s*(-?[\d.]+)\s*LUFS")
 
@@ -35,7 +34,7 @@ def _ebur128_loudness_lufs(audio_path: str) -> float | None:
     if not media.ffmpeg_filter_available("ebur128"):
         return None
     completed = subprocess.run(
-        ["ffmpeg", "-v", "error", "-i", str(audio_path), "-af", "ebur128", "-f", "null", "-"],
+        ["ffmpeg", "-v", "info", "-i", str(audio_path), "-af", "ebur128", "-f", "null", "-"],
         capture_output=True,
         check=False,
         text=True,
@@ -173,9 +172,10 @@ class AudioMeasurer:
 
         overall_rms = float(np.mean(rms)) if rms.size else 0.0
         ebur128_lufs = _ebur128_loudness_lufs(audio_path)
-        onset_envelope = librosa.onset.onset_detect(y=y, sr=float(sr), distance=DEFAULT_ONSET_DISTANCE_SECONDS)
+        onset_envelope = librosa.onset.onset_detect(y=y, sr=float(sr), hop_length=512, backtrack=False)
         onset_times = np.asarray(onset_envelope, dtype=np.float64) / float(sr) if onset_envelope is not None else np.asarray([], dtype=np.float64)
-        tempo_bpm = float(librosa.beat.beat_track(y=y, sr=float(sr))[0]) if y.size > 0 else 0.0
+        tempo_value = librosa.beat.beat_track(y=y, sr=float(sr))[0] if y.size > 0 else 0.0
+        tempo_bpm = float(np.asarray(tempo_value).reshape(-1)[0]) if np.asarray(tempo_value).size else 0.0
         speech_music = _speech_music_ratio(y, float(sr))
 
         measurements: list[Measurement] = []

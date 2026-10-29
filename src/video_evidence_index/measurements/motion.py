@@ -12,7 +12,7 @@ from video_evidence_index.utils import media
 
 
 DEFAULT_WINDOW_SECONDS = 1.0
-DEFAULT_STATIC_THRESHOLD = 1.0
+DEFAULT_STATIC_THRESHOLD = 0.05
 FLOW_PYRAMIDS = 3
 FLOW_WINSIZE = 21
 FLOW_ITERATIONS = 20
@@ -182,16 +182,18 @@ class MotionMeasurer:
             timestamp, frame = current_frame
             gray = _to_gray(frame)
             if window_frames and timestamp >= window_start + window_seconds - 1e-9:
+                window_counter = len(measurements) + 1
                 measurements.append(
-                    self._measure_window(window_start, window_frames, static_threshold, window_seconds)
+                    self._measure_window(window_start, window_frames, static_threshold, window_seconds, window_counter)
                 )
                 window_start = min(window_start + window_seconds, duration_seconds)
                 window_frames = []
             window_frames.append((timestamp, gray))
             current_frame = next(frames_iter, None)
         if window_frames and window_frames[0][0] < duration_seconds:
+            window_counter = len(measurements) + 1
             measurements.append(
-                self._measure_window(window_start, window_frames, static_threshold, window_seconds)
+                self._measure_window(window_start, window_frames, static_threshold, window_seconds, window_counter)
             )
         return measurements
 
@@ -201,6 +203,7 @@ class MotionMeasurer:
         window_frames: list[tuple[float, np.ndarray]],
         static_threshold: float,
         window_seconds: float,
+        window_index: int = 1,
     ) -> Measurement:
         """Compute motion energy and camera movement for one window.
 
@@ -209,6 +212,7 @@ class MotionMeasurer:
             window_frames: Frames within the window as ``(timestamp, gray)`` pairs.
             static_threshold: Mean magnitude below which motion counts as static.
             window_seconds: Window duration in seconds.
+            window_index: One-based index of the window used for the stable measurement id.
 
         Returns:
             The deterministic motion measurement for the window.
@@ -232,7 +236,7 @@ class MotionMeasurer:
             else "static"
         )
         return Measurement(
-            measurement_id="meas_motion_001",
+            measurement_id=f"meas_motion_{window_index:03d}",
             video_id="",
             type="motion",
             start=float(window_start),

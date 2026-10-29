@@ -117,3 +117,25 @@ __all__ = [
     "_MEASUREMENT_ID_PATTERN",
     "_video_id_from_path",
 ]
+
+
+class StubMeasurementRunner(MeasurementRunner):
+    """Stub measurement runner abstaining until deterministic algorithms are implemented."""
+
+    def measure(
+        self, video_path: str, context: dict[str, Any] | None = None
+    ) -> list[Measurement]:
+        """Return no measurements yet without inventing deterministic evidence.
+
+        Args:
+            video_path: Local filesystem path to the source video.
+            context: Optional pipeline context carrying artifacts and configuration.
+
+        Returns:
+            An empty list of measurements; no deterministic evidence is fabricated.
+
+        Raises:
+            NotImplementedError: Always, until the deterministic runner is implemented.
+        """
+        del context
+        raise NotImplementedError("StubMeasurementRunner is not implemented yet")
