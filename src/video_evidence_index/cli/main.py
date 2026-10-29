@@ -10,24 +10,36 @@ from typing import Any
 from video_evidence_index.pipeline.orchestrator import EndToEndOrchestrator
 
 
-def process_video(video_path: str, out_dir: str = "indexes") -> dict[str, Any]:
+def process_video(
+    video_path: str,
+    out_dir: str = "indexes",
+    interpret_enabled: bool | None = None,
+) -> dict[str, Any]:
     """Run the end-to-end pipeline for ``video_path`` and persist the index.
 
     Args:
         video_path: Local filesystem path to the source video.
         out_dir: Root directory for persisted index documents.
+        interpret_enabled: Optional explicit override for the interpretation stage; when
+            ``None`` the stage reads the ``VEI_INTERPRET`` environment variable (default on).
 
     Returns:
-        A summary containing the final ``status``, the produced ``index`` document
-        and the ``stored_path`` when an index was written.
+        A summary containing the final ``status``, the produced ``index`` document,
+            the ``stored_path``, the grounding ``interpretation_stats`` and the
+            ``understanding_path`` when written.
     """
-    orchestrator = EndToEndOrchestrator()
-    context = orchestrator.run(video_path, context={"out_dir": out_dir})
+    context = EndToEndOrchestrator().run(
+        video_path,
+        context={"out_dir": out_dir, "interpret_enabled": interpret_enabled},
+    )
     return {
         "status": str(context.get("status") or "not_ready"),
         "index": context.get("index_document") or {},
         "stored_path": context.get("stored_path"),
         "validation_errors": context.get("validation_errors") or [],
+        "interpretations": context.get("interpretations") or [],
+        "interpretation_stats": context.get("interpretation_stats") or {},
+        "understanding_path": context.get("understanding_path"),
     }
 
 
@@ -48,15 +60,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     process_parser = subparsers.add_parser("process", help="Run the pipeline on a video and store the index.")
     process_parser.add_argument("video_path", help="Path to the source video.")
     process_parser.add_argument("--out", default="indexes", help="Root output directory for index documents.")
+    process_parser.add_argument(
+        "--no-interpret",
+        action="store_true",
+        help="Skip the AI interpretation stage (writes empty interpretations for speed benchmarks).",
+    )
     args = parser.parse_args(argv)
     if args.command == "process":
-        result = process_video(args.video_path, out_dir=str(args.out))
+        result = process_video(args.video_path, out_dir=str(args.out), interpret_enabled=not args.no_interpret)
         print(
             json.dumps(
                 {
                     "status": result["status"],
                     "stored_path": result["stored_path"],
                     "index": result["index"],
+                    "interpretations": result["interpretations"],
+                    "interpretation_stats": result["interpretation_stats"],
+                    "understanding_path": result["understanding_path"],
                 },
                 indent=2,
             )

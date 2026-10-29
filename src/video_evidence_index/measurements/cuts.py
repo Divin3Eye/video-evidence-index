@@ -71,6 +71,48 @@ def hard_cut_events(
     return events
 
 
+def _dissolve_event_from_diffs(
+    diffs: list[float],
+    first_frame: float,
+    last_frame: float,
+    before_luma: float,
+    after_luma: float,
+    fade_energy_threshold: float,
+    frame_diff_threshold: float,
+    min_blend_frames: int,
+) -> dict[str, Any] | None:
+    """Return a dissolve/fade event from cheap per-pair diff and luma scalars.
+
+    A transition qualifies only when the window spans several frames, the mean pixel
+    difference stays above the fade energy threshold, never reaches the hard-cut diff
+    threshold, and the diffs blend monotonically (no abrupt re-entry).
+
+    Args:
+        diffs: Mean absolute frame differences for the consecutive pairs in the window.
+        first_frame: Start timestamp of the transition window in seconds.
+        last_frame: End timestamp of the transition window in seconds.
+        before_luma: Mean luma of the frame preceding the transition.
+        after_luma: Mean luma of the frame following the transition.
+        fade_energy_threshold: Mean diff above which a transition is gradual.
+        frame_diff_threshold: Mean diff at or above which a transition is a hard cut.
+        min_blend_frames: Minimum number of frames a dissolve window must span.
+
+    Returns:
+        The dissolve/fade event dictionary, or ``None`` when the window is not gradual.
+    """
+    if len(diffs) < min_blend_frames:
+        return None
+    window_max = max(diffs) if diffs else 0.0
+    window_mean = float(sum(diffs) / len(diffs)) if diffs else 0.0
+    if window_mean <= fade_energy_threshold or window_max >= frame_diff_threshold:
+        return None
+    for previous_value, current_value in zip(diffs, diffs[1:]):
+        if current_value < previous_value - MONO_BLEND_TOLERANCE:
+            return None
+    kind = "dissolve" if before_luma > DEFAULT_BLACK_LUMA_THRESHOLD and after_luma > DEFAULT_BLACK_LUMA_THRESHOLD else "fade"
+    return {"kind": kind, "start": float(first_frame), "end": float(last_frame)}
+
+
 def dissolve_event_from_window(
     window_pairs: list[tuple[float, float, np.ndarray, np.ndarray]],
     fade_energy_threshold: float,
@@ -95,21 +137,49 @@ def dissolve_event_from_window(
     if len(window_pairs) < min_blend_frames:
         return None
     diffs = [_mean_abs_diff(from_frame, to_frame) for _, _, from_frame, to_frame in window_pairs]
-    window_max = max(diffs) if diffs else 0.0
-    window_mean = float(sum(diffs) / len(diffs)) if diffs else 0.0
-    if window_mean <= fade_energy_threshold or window_max >= frame_diff_threshold:
-        return None
-    for previous_value, current_value in zip(diffs, diffs[1:]):
-        if current_value < previous_value - MONO_BLEND_TOLERANCE:
-            return None
     first_frame = float(window_pairs[0][0])
     last_frame = float(window_pairs[-1][1])
     before_gray = _to_gray(window_pairs[0][2])
     after_gray = _to_gray(window_pairs[-1][3])
     before_luma = float(before_gray.mean()) if before_gray.size else 0.0
     after_luma = float(after_gray.mean()) if after_gray.size else 0.0
-    kind = "dissolve" if before_luma > DEFAULT_BLACK_LUMA_THRESHOLD and after_luma > DEFAULT_BLACK_LUMA_THRESHOLD else "fade"
-    return {"kind": kind, "start": first_frame, "end": last_frame}
+    return _dissolve_event_from_diffs(diffs, first_frame, last_frame, before_luma, after_luma, fade_energy_threshold, frame_diff_threshold, min_blend_frames)
+
+
+def dissolve_event_from_luma_series(
+    window: list[tuple[float, float, float, float, float]],
+    fade_energy_threshold: float,
+    frame_diff_threshold: float,
+    min_blend_frames: int = 3,
+) -> dict[str, Any] | None:
+    """Return a dissolve/fade event from cheap scalar transition-window entries.
+
+    Each window entry is a ``(start_time, end_time, diff, from_luma, to_luma)`` tuple
+    carrying the consecutive pair timestamps, the mean pixel difference and the mean
+    luma of both frames; full frames are never retained.
+
+    Args:
+        window: Consecutive transition pairs as ``(start_time, end_time, diff, from_luma, to_luma)`` tuples.
+        fade_energy_threshold: Mean diff above which a transition is gradual.
+        frame_diff_threshold: Mean diff at or above which a transition is a hard cut.
+        min_blend_frames: Minimum number of frames a dissolve window must span.
+
+    Returns:
+        The dissolve/fade event dictionary, or ``None`` when the window is not gradual.
+    """
+    if len(window) < min_blend_frames:
+        return None
+    diffs = [float(entry[2]) for entry in window]
+    return _dissolve_event_from_diffs(
+        diffs,
+        float(window[0][0]),
+        float(window[-1][1]),
+        float(window[0][3]),
+        float(window[-1][4]),
+        fade_energy_threshold,
+        frame_diff_threshold,
+        min_blend_frames,
+    )
 
 
 def merge_shot_events(

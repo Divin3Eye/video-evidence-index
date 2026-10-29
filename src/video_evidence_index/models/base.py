@@ -208,6 +208,36 @@ class Video(BaseModel):
     interpretations: list[Interpretation] = Field(default_factory=list)
 
 
+class GroundingStats(BaseModel):
+    """Aggregated grounding outcomes for the AI interpretation layer.
+
+    Counts accepted, downgraded and rejected interpretations plus abstentions so the
+    pipeline can audit how often AI content was trusted, softened or discarded.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    accepted: int = 0
+    downgraded: int = 0
+    rejected: int = 0
+    abstentions: int = 0
+
+
+class GroundingDecision(BaseModel):
+    """Outcome of grounding a single AI interpretation on deterministic measurements."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: str = "accepted"
+    reason: str | None = None
+    interpretation_id: str | None = None
+    measurement_ids: list[str] = Field(default_factory=list)
+    content: dict[str, Any] = Field(default_factory=dict)
+    confidence: float | None = None
+    start: float | None = None
+    end: float | None = None
+
+
 class VideoIndex(BaseModel):
     """Top-level timestamp-grounded video evidence index document."""
 

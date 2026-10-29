@@ -29,3 +29,7 @@ class IndexValidationError(PipelineError):
 
 class StorageError(PipelineError):
     """Raised when index persistence fails."""
+
+
+class InterpretationError(PipelineError):
+    """Raised when the AI interpretation layer fails or is misconfigured."""

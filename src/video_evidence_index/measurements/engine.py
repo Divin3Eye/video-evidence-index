@@ -25,6 +25,7 @@ from video_evidence_index.measurements.cuts import (
     DEFAULT_MIN_EVENT_GAP_SECONDS,
     _mean_abs_diff,
     build_shot_measurements,
+    dissolve_event_from_luma_series,
     dissolve_event_from_window,
     shot_boundaries_from_events,
 )
@@ -49,8 +50,8 @@ from video_evidence_index.utils import media
 
 
 ENGINE_VERSION = "1.1.0"
-DEFAULT_ANALYSIS_WIDTH = 480
-DEFAULT_MOTION_FPS = 5.0
+DEFAULT_ANALYSIS_WIDTH = 320
+DEFAULT_MOTION_FPS = 2.0
 DEFAULT_DENSIFY_WINDOW_SECONDS = 0.5
 DEFAULT_SALIENCY_EVENT_LIMIT = 8
 DEFAULT_FRAME_DURATION_SECONDS = 25.0
@@ -287,7 +288,7 @@ class FastMeasurementEngine:
         source = FrameSource(video_path, width, height, fps, analysis_width=analysis_width, frame_interval=1)
         events: list[dict[str, Any]] = []
         candidates: list[dict[str, Any]] = []
-        fade_window: list[tuple[float, float, np.ndarray, np.ndarray]] = []
+        fade_window: list[tuple[float, float, float, float, float]] = []
         motion_window_frames: list[tuple[float, np.ndarray]] = []
         motion_window_start = 0.0
         motion_measurements: list[Measurement] = []
@@ -298,6 +299,7 @@ class FastMeasurementEngine:
         frame_index = 0
         prev_pair: tuple[float, np.ndarray] | None = None
         prev_gray: np.ndarray | None = None
+        prev_luma_mean = 0.0
         next_heavy_sample_time = 0.0
         motion_seconds = 0.0
         appearance_seconds = 0.0
@@ -313,15 +315,17 @@ class FastMeasurementEngine:
                 timestamp, frame = current
                 phase_started = time.perf_counter()
                 gray = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY) if frame.ndim == 3 and frame.shape[2] >= 3 else frame
+                luma_mean = float(np.mean(gray)) if gray.size else 0.0
+                luma_std = float(np.std(gray)) if gray.size else 0.0
                 run_heavy = False
                 if prev_pair is not None:
                     prev_timestamp, prev_frame = prev_pair
                     difference = _mean_abs_diff(prev_frame, frame)
-                    fade_window.append((prev_timestamp, float(timestamp), prev_frame, frame))
+                    fade_window.append((float(prev_timestamp), float(timestamp), float(difference), float(prev_luma_mean), float(luma_mean)))
                     if len(fade_window) > frames_per_window:
                         fade_window.pop(0)
                     if len(fade_window) == frames_per_window:
-                        event = dissolve_event_from_window(fade_window, fade_energy_threshold, frame_diff_threshold)
+                        event = dissolve_event_from_luma_series(fade_window, fade_energy_threshold, frame_diff_threshold)
                         if event is not None:
                             events.append(event)
                     if difference > frame_diff_threshold:
@@ -337,8 +341,6 @@ class FastMeasurementEngine:
                 if run_heavy:
                     phase_started = time.perf_counter()
                     next_heavy_sample_time = float(timestamp) + base_interval_seconds
-                    luma_mean = float(np.mean(gray)) if gray.size else 0.0
-                    luma_std = float(np.std(gray)) if gray.size else 0.0
                     saliency_started = time.perf_counter()
                     saliency_map = _spectral_residual(gray) if luma_std >= 1.0 else np.zeros((0, 0), dtype=np.float32)
                     max_saliency = float(np.max(saliency_map)) if saliency_map.size else 0.0
@@ -411,6 +413,7 @@ class FastMeasurementEngine:
 
                 prev_pair = (float(timestamp), frame)
                 prev_gray = gray
+                prev_luma_mean = float(luma_mean)
                 frame_index += 1
                 fetch_started = time.perf_counter()
                 current = next(frames_iter, None)
