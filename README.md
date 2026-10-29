@@ -53,10 +53,14 @@ python -m video_evidence_index.cli edit \
 
 The planner condenses deterministic VEI measurements, selects a high-energy beat-aligned
 music window, asks the text model for a strict JSON plan, and rewrites asset paths to the
-absolute `--video` / `--music` files. A `<out-stem>.beats.json` sidecar records the beats
-and selected window. The default planner model is
-`opencode/deepseek-v4.1-flash-free`; pass `--validate-vce` to validate with
-`vce render plan --validate-only` (one repair pass follows a failure).
+absolute `--video` / `--music` files and maps layer `asset_id` values back to the ids
+declared in `assets[]`. A `<out-stem>.beats.json` sidecar records the beats and selected
+window. The default planner model is `opencode/deepseek-v4.1-flash-free`; pass
+`--validate-vce` to validate with `vce render <plan> --validate-only` (one repair pass
+follows a failure).
+
+To regenerate the `/workspace/vce-test` plan, run
+`scripts/rerun_vce_test_edit.sh` (or the equivalent `edit` command inside it).
 
 ## Providers
 

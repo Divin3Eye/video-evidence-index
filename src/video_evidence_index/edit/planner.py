@@ -652,6 +652,11 @@ def build_planner_prompt(
         "4. Keep the original game/evidence audio under the music (duck music, do not replace source audio).",
         "5. Use the source aspect ratio from the evidence; do not assume letterboxing or crop unless the schema requires it.",
         "6. Return only JSON that validates against the supplied VCE schema.",
+        '7. Define an "assets" array of {"id","path","kind"} entries for every source used by a layer.',
+        '8. Every video/audio/image layer "asset_id" MUST be the exact id string from "assets" (for',
+        '   example "clip01"). Never use a file path, filename, URI or extension as asset_id.',
+        '9. "color_grade" effect params MUST include numeric "exposure", "contrast" and "saturation".',
+        '10. "chromatic_aberration" effect params MUST include numeric "amount".',
     ]
     if vision_hints:
         lines.extend(
@@ -722,12 +727,154 @@ def _is_path_field(key: str) -> bool:
     return any(token in key for token in _PATH_FIELD_TOKENS)
 
 
+def _asset_path_tokens(value: str) -> set[str]:
+    """Return strings that can identify an asset path in a plan.
+
+    Args:
+        value: Raw asset path or path-like identifier.
+
+    Returns:
+        A set containing the raw value, normalized form, basename and resolved path.
+    """
+    raw = value.strip()
+    if not raw:
+        return set()
+    tokens = {raw, raw.replace("\\", "/"), Path(raw).name}
+    try:
+        tokens.add(str(Path(raw).expanduser().resolve()))
+    except (OSError, RuntimeError):
+        pass
+    return {token for token in tokens if token}
+
+
+def _asset_entry_path(asset: Mapping[str, Any]) -> str | None:
+    """Return the path-like value of an ``assets[]`` entry.
+
+    Args:
+        asset: Asset mapping from a VCE plan.
+
+    Returns:
+        The asset path string, or ``None`` when no path field is present.
+    """
+    for key in ("path", "file", "uri", "url", "src", "source"):
+        value = asset.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return None
+
+
+def _layer_context(node: Mapping[str, Any], inherited: str | None) -> str | None:
+    """Infer the media kind of a layer or asset mapping.
+
+    Args:
+        node: Layer or asset mapping.
+        inherited: Media kind inherited from a parent mapping.
+
+    Returns:
+        ``video``, ``audio``, ``image`` or the inherited context.
+    """
+    raw = node.get("type", node.get("kind", node.get("role")))
+    if not isinstance(raw, str):
+        return inherited
+    lowered = raw.lower()
+    if "video" in lowered:
+        return "video"
+    if "music" in lowered or "audio" in lowered:
+        return "audio"
+    if "image" in lowered or "still" in lowered:
+        return "image"
+    return inherited
+
+
+def _normalize_asset_ids(
+    plan: dict[str, Any],
+    video_path: str | Path,
+    music_path: str | Path,
+) -> dict[str, Any]:
+    """Replace path-like layer ``asset_id`` values with ids declared in ``assets[]``.
+
+    Args:
+        plan: Plan whose asset paths are already absolute where possible.
+        video_path: Local source video path.
+        music_path: Local music path.
+
+    Returns:
+        A new plan whose video/audio/image layers reference asset ids, not paths.
+    """
+    assets = plan.get("assets")
+    asset_ids: set[str] = set()
+    path_to_id: dict[str, str] = {}
+    ids_by_kind: dict[str, list[str]] = {"video": [], "audio": [], "image": []}
+    if isinstance(assets, list):
+        for asset in assets:
+            if not isinstance(asset, Mapping):
+                continue
+            asset_id = asset.get("id")
+            if not isinstance(asset_id, str) or not asset_id.strip():
+                continue
+            asset_id = asset_id.strip()
+            asset_ids.add(asset_id)
+            kind = str(asset.get("kind") or "").lower()
+            if kind in ids_by_kind:
+                ids_by_kind[kind].append(asset_id)
+            path_value = _asset_entry_path(asset)
+            if path_value is not None:
+                for token in _asset_path_tokens(path_value):
+                    path_to_id[token] = asset_id
+
+    video_tokens = _asset_path_tokens(str(video_path))
+    music_tokens = _asset_path_tokens(str(music_path))
+    preferred = {
+        "video": next((path_to_id[token] for token in video_tokens if token in path_to_id), None),
+        "audio": next((path_to_id[token] for token in music_tokens if token in path_to_id), None),
+    }
+
+    def _resolve(value: str, kind: str | None) -> str:
+        stripped = value.strip()
+        if not stripped:
+            return value
+        if stripped in asset_ids:
+            return stripped
+        for token in _asset_path_tokens(stripped):
+            if token in path_to_id:
+                return path_to_id[token]
+        candidate_kind = kind
+        if candidate_kind is None:
+            if _asset_path_tokens(stripped) & video_tokens:
+                candidate_kind = "video"
+            elif _asset_path_tokens(stripped) & music_tokens:
+                candidate_kind = "audio"
+        preferred_id = preferred.get(candidate_kind or "")
+        if preferred_id:
+            return preferred_id
+        kind_ids = ids_by_kind.get(candidate_kind or "", [])
+        if len(kind_ids) == 1:
+            return kind_ids[0]
+        return value
+
+    def _walk_ids(node: Any, context: str | None = None) -> Any:
+        if isinstance(node, dict):
+            local_context = _layer_context(node, context)
+            normalized: dict[str, Any] = {}
+            for key, value in node.items():
+                if str(key).lower() == "asset_id" and isinstance(value, str):
+                    normalized[str(key)] = _resolve(value, local_context)
+                else:
+                    normalized[str(key)] = _walk_ids(value, local_context)
+            return normalized
+        if isinstance(node, list):
+            return [_walk_ids(item, context) for item in node]
+        return node
+
+    return _walk_ids(plan)
+
+
 def rewrite_asset_paths(
     plan: Mapping[str, Any],
     video_path: str | Path,
     music_path: str | Path,
 ) -> dict[str, Any]:
-    """Rewrite video and music asset paths in a plan to absolute paths.
+    """Rewrite media paths to absolute paths and normalize layer asset ids.
 
     Args:
         plan: Parsed VCE edit plan.
@@ -735,7 +882,8 @@ def rewrite_asset_paths(
         music_path: Local music path.
 
     Returns:
-        A new plan with matching asset paths made absolute.
+        A new plan with matching asset paths made absolute and every video/audio/image
+        layer ``asset_id`` mapped back to an id declared in ``assets[]`` when possible.
     """
     absolute_video = str(Path(video_path).resolve())
     absolute_music = str(Path(music_path).resolve())
@@ -757,6 +905,9 @@ def rewrite_asset_paths(
             rewritten: dict[str, Any] = {}
             for key, value in node.items():
                 lowered_key = str(key).lower()
+                if lowered_key in {"id", "asset_id"}:
+                    rewritten[str(key)] = _walk(value, local_context)
+                    continue
                 child_context = local_context
                 if _is_music_field(lowered_key):
                     child_context = "music"
@@ -784,11 +935,11 @@ def rewrite_asset_paths(
             return [_walk(item, context) for item in node]
         return node
 
-    return _walk(dict(plan))
+    return _normalize_asset_ids(_walk(dict(plan)), video_path, music_path)
 
 
 def _run_vce_validation(vce_bin: str | Path, plan_path: str | Path) -> tuple[bool, str]:
-    """Run ``vce render plan --validate-only`` on a plan file.
+    """Run ``vce render <plan_path> --validate-only`` on a plan file.
 
     Args:
         vce_bin: Path to the ``vce`` executable.
@@ -797,7 +948,7 @@ def _run_vce_validation(vce_bin: str | Path, plan_path: str | Path) -> tuple[boo
     Returns:
         A tuple of success and combined stdout/stderr diagnostics.
     """
-    command = [str(vce_bin), "render", "plan", "--validate-only", str(plan_path)]
+    command = [str(vce_bin), "render", str(plan_path), "--validate-only"]
     try:
         completed = subprocess.run(command, capture_output=True, text=True, check=False, timeout=300)
     except (OSError, subprocess.SubprocessError) as exc:
@@ -922,6 +1073,12 @@ def generate_edit_plan(
                     "",
                     "The previous plan failed VCE validation with these errors:",
                     errors,
+                    "",
+                    "REPAIR REQUIREMENTS:",
+                    '- Every video/audio/image layer "asset_id" must exactly match an id in "assets[]",',
+                    "  never a file path, filename, URI or extension.",
+                    '- Every "color_grade" effect params object must include "exposure", "contrast" and',
+                    '  "saturation". Every "chromatic_aberration" params object must include "amount".',
                     "",
                     "Previous plan JSON:",
                     json.dumps(plan, indent=2),

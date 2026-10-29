@@ -6,6 +6,7 @@ import importlib
 import json
 import math
 import struct
+import subprocess
 import wave
 from pathlib import Path
 from typing import Any
@@ -162,6 +163,67 @@ def test_rewrite_asset_paths_makes_video_and_music_absolute(tmp_path: Path) -> N
     assert rewritten["layers"][0]["id"] == "base"
     assert rewritten["layers"][1]["source"]["path"] == str(music.resolve())
     assert rewritten["layers"][1]["id"] == "music"
+
+
+def test_rewrite_asset_paths_maps_path_asset_ids_to_declared_ids(tmp_path: Path) -> None:
+    video = tmp_path / "clip.mp4"
+    music = tmp_path / "song.mp3"
+    plan = {
+        "assets": [
+            {"id": "clip01", "path": "clip.mp4", "kind": "video"},
+            {"id": "music01", "path": "song.mp3", "kind": "audio"},
+            {"id": "still01", "path": "still.png", "kind": "image"},
+        ],
+        "layers": [
+            {"type": "video", "id": "a", "asset_id": "clip.mp4"},
+            {"type": "audio", "id": "b", "asset_id": str(music.resolve())},
+            {"type": "image", "id": "c", "asset_id": "still.png"},
+            {"type": "video", "id": "d", "asset_id": str(video.resolve())},
+        ],
+    }
+    rewritten = rewrite_asset_paths(plan, video, music)
+    assert [asset["path"] for asset in rewritten["assets"]] == [
+        str(video.resolve()),
+        str(music.resolve()),
+        "still.png",
+    ]
+    assert [layer["asset_id"] for layer in rewritten["layers"]] == [
+        "clip01",
+        "music01",
+        "still01",
+        "clip01",
+    ]
+
+
+def test_run_vce_validation_uses_render_plan_path_argv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan_path = tmp_path / "plan.json"
+    captured: dict[str, Any] = {}
+
+    def _fake_run(command: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        captured["command"] = command
+        return subprocess.CompletedProcess(command, 0, "ok", "")
+
+    monkeypatch.setattr(planner_module.subprocess, "run", _fake_run)
+    ok, output = planner_module._run_vce_validation("/usr/bin/vce", plan_path)
+    assert ok is True
+    assert output == "ok"
+    assert captured["command"] == ["/usr/bin/vce", "render", str(plan_path), "--validate-only"]
+
+
+def test_planner_prompt_requires_effect_params_and_asset_ids() -> None:
+    prompt = planner_module.build_planner_prompt(
+        {"size": {"aspect_ratio": "16:9"}},
+        "Brief.",
+        {"window": {}, "tempo_bpm": 120.0, "beats": []},
+        "{}",
+        "compact",
+        8.0,
+    )
+    assert 'asset_id" MUST be the exact id string' in prompt
+    assert '"exposure", "contrast" and "saturation"' in prompt
+    assert '"chromatic_aberration" effect params MUST include numeric "amount"' in prompt
 
 
 def test_generate_edit_plan_writes_plan_and_beats_sidecar(tmp_path: Path) -> None:
