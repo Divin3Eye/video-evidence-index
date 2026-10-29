@@ -268,12 +268,13 @@ class FrameAnalysis(BaseModel):
 
 
 class SpeechSegment(BaseModel):
-    """Timestamped speech segment with optional speaker label."""
+    """Timestamped speech segment with optional speaker label and word timings."""
 
     start: float
     end: float
     speaker: str | None = None
     transcript: str = ""
+    words: list[WordTiming] = Field(default_factory=list)
 
 
 class Transcript(BaseModel):

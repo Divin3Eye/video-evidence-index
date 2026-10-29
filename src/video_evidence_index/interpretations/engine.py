@@ -290,6 +290,22 @@ class InterpretationEngine:
         duration_seconds = float(getattr(ingest, "duration_seconds", 0.0) or 0.0)
         boundaries = self._shot_boundaries(ingest, measurements, features, duration_seconds)
         salient = self._salient_timestamps(measurements)
+        # Length tiers: cap total vision frames for short videos (clip01 has many dissolve FPs).
+        if duration_seconds <= 40.0:
+            max_total_frames = 14
+        elif duration_seconds <= 120.0:
+            max_total_frames = 24
+        else:
+            max_total_frames = 40
+        if len(boundaries) > max_total_frames:
+            # Sample shots evenly across the timeline (1 mid-frame each).
+            step = len(boundaries) / float(max_total_frames)
+            sampled = []
+            for i in range(max_total_frames):
+                idx = min(len(boundaries) - 1, int(i * step))
+                if not sampled or sampled[-1] != idx:
+                    sampled.append(idx)
+            boundaries = [boundaries[i] for i in sampled]
         jobs: list[_ShotFrameJob] = []
         for start, end in boundaries:
             mid = (float(start) + float(end)) / 2.0

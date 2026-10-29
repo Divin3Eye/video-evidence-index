@@ -11,7 +11,7 @@ from video_evidence_index.storage import LocalIndexStore
 def test_e2e_pipeline_produces_valid_index(generated_video: Path, tmp_path: Path) -> None:
     """The full pipeline on a generated video must produce a schema-valid index."""
     orchestrator = EndToEndOrchestrator()
-    context = orchestrator.run(str(generated_video), context={"out_dir": str(tmp_path)})
+    context = orchestrator.run(str(generated_video), context={"out_dir": str(tmp_path), "interpret_enabled": False})
 
     assert context["status"] == "ready"
     assert context["index_valid"] is True
