@@ -102,10 +102,11 @@ def detect_scenes(video_path: str, duration_seconds: float, video_id: str) -> li
     """
     try:
         from scenedetect import detect as sd_detect  # type: ignore[import-not-found]
+        from scenedetect.detection import ContentDetector  # type: ignore[import-not-found]
     except ImportError:
         return _fallback_scenes(duration_seconds, video_id)
     try:
-        detected = list(sd_detect(video_path))
+        detected = list(sd_detect(video_path, ContentDetector()))
     except Exception as exc:  # pragma: no cover - defensive
         raise FeatureError(f"PySceneDetect scene detection failed: {exc}") from exc
     scenes: list[SceneCandidate] = []

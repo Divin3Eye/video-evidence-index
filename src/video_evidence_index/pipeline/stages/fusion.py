@@ -5,9 +5,11 @@ from __future__ import annotations
 from typing import Any
 
 from video_evidence_index.errors import FusionError
+from video_evidence_index.measurements.cuts import events_from_measurements, shot_boundaries_from_events
 from video_evidence_index.models.base import (
     Confidence,
     FrameAnalysis,
+    Measurement,
     Moment,
     Provenance,
     Scene,
@@ -17,8 +19,11 @@ from video_evidence_index.models.base import (
     VideoIndex,
     VisualDescription,
 )
-from video_evidence_index.pipeline.context import FeatureResult, IngestResult
+from video_evidence_index.pipeline.context import FeatureResult, IngestResult, MeasurementResult
 from video_evidence_index.pipeline.stages.base import Stage
+
+
+SCENE_ID_FORMAT = "scn_{index:03d}"
 
 
 def _transcript_segment_from_speech(speech: SpeechSegment) -> TranscriptSegment:
@@ -68,6 +73,46 @@ def _visual_description(frame: FrameAnalysis | None) -> VisualDescription:
     )
 
 
+def _scenes_from_measurement_events(
+    events: list[dict[str, Any]],
+    duration_seconds: float,
+    video_id: str,
+) -> list[Scene]:
+    """Build deterministic scenes from shot boundary measurement events.
+
+    Args:
+        events: Sorted shot boundary events derived from deterministic measurements.
+        duration_seconds: Source video duration in seconds.
+        video_id: Identifier of the video the scenes belong to.
+
+    Returns:
+        A list of scenes derived from the measurement cut events; empty when no events
+        are available so callers can fall back to detector candidates.
+    """
+    if not events:
+        return []
+    boundaries = shot_boundaries_from_events(events, duration_seconds)
+    scenes: list[Scene] = []
+    for index, (start, end) in enumerate(boundaries):
+        scene_id = SCENE_ID_FORMAT.format(index=index)
+        scenes.append(
+            Scene(
+                scene_id=scene_id,
+                video_id=video_id,
+                start=float(start),
+                end=float(end),
+                summary=f"Detected shot {scene_id} covering {start:.1f}s to {end:.1f}s.",
+                moments=[],
+                entities=[],
+                narrative_beats=[],
+                style_fingerprint=None,
+                confidence=Confidence(score=1.0, rationale="deterministic/exact"),
+                provenance={"model": "video_evidence_index", "version": "2.0.0", "stage": "measurements"},
+            )
+        )
+    return scenes
+
+
 class FusionStage(Stage):
     """Fuse frame-level and audio evidence into candidate grounded moments."""
 
@@ -95,22 +140,33 @@ class FusionStage(Stage):
             raise FusionError("FusionStage requires feature results in context['features'].")
 
         video_id = ingest.video_id
-        scenes: list[Scene] = [
-            Scene(
-                scene_id=candidate.scene_id,
-                video_id=video_id,
-                start=candidate.start,
-                end=candidate.end,
-                summary=candidate.summary,
-                moments=[],
-                entities=[],
-                narrative_beats=[],
-                style_fingerprint=None,
-                confidence=candidate.confidence,
-                provenance=candidate.provenance,
-            )
-            for candidate in features.scenes
-        ]
+        measurements: list[Measurement] = []
+        events: list[dict[str, Any]] = []
+        measurement_result = context.get("measurements")
+        if isinstance(measurement_result, MeasurementResult):
+            measurements = list(measurement_result.measurements)
+            events = events_from_measurements(measurements)
+
+        scenes: list[Scene] = []
+        if events:
+            scenes = _scenes_from_measurement_events(events, float(ingest.duration_seconds), video_id)
+        if not scenes:
+            scenes = [
+                Scene(
+                    scene_id=candidate.scene_id,
+                    video_id=video_id,
+                    start=candidate.start,
+                    end=candidate.end,
+                    summary=candidate.summary,
+                    moments=[],
+                    entities=[],
+                    narrative_beats=[],
+                    style_fingerprint=None,
+                    confidence=candidate.confidence,
+                    provenance=candidate.provenance,
+                )
+                for candidate in features.scenes
+            ]
 
         frames_by_scene: dict[str, FrameAnalysis] = {}
         for candidate, frame in zip(features.scenes, features.vision_frames):
@@ -152,7 +208,7 @@ class FusionStage(Stage):
             confidence=Confidence(score=float(ingest.probe_confidence), rationale="Source probe completed successfully."),
             provenance=Provenance(model="ffmpeg", version=ingest.tool_version, stage="ingest"),
             scenes=scenes,
-            measurements=[],
+            measurements=measurements,
             interpretations=[],
         )
         context["index"] = VideoIndex(schema_version="2.0.0", videos=[video])

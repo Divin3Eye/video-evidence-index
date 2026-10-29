@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from video_evidence_index.models.base import (
     Confidence,
     FrameAnalysis,
+    Measurement,
     Provenance,
     SpeechSegment,
 )
@@ -28,6 +29,12 @@ class IngestResult(BaseModel):
     audio_path: str | None = None
     probe_confidence: float = 1.0
     tool_version: str = "1.0"
+
+
+class MeasurementResult(BaseModel):
+    """Measurement stage output stored in the pipeline context."""
+
+    measurements: list[Measurement] = Field(default_factory=list)
 
 
 class SceneCandidate(BaseModel):

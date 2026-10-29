@@ -7,13 +7,14 @@ from video_evidence_index.measurements.cuts import CutMeasurer
 from video_evidence_index.measurements.keyframes import KeyframeMeasurer
 from video_evidence_index.measurements.metadata import MetadataMeasurer
 from video_evidence_index.measurements.motion import MotionMeasurer
-from video_evidence_index.measurements.runner import StubMeasurementRunner
+from video_evidence_index.measurements.runner import DeterministicMeasurementRunner, StubMeasurementRunner
 from video_evidence_index.measurements.saliency import SaliencyMeasurer
 
 __all__ = [
     "AppearanceMeasurer",
     "AudioMeasurer",
     "CutMeasurer",
+    "DeterministicMeasurementRunner",
     "KeyframeMeasurer",
     "MeasurementRunner",
     "MetadataMeasurer",
