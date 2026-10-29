@@ -103,6 +103,32 @@ def _synthetic_index() -> dict[str, Any]:
                         "end": 2.0,
                         "value": {"motion_energy": 1.0, "camera_movement": ["static"]},
                     },
+                    {
+                        "measurement_id": "meas_event_001",
+                        "type": "event",
+                        "start": 9.0,
+                        "end": 9.05,
+                        "value": {
+                            "kind": "gunshot_impact",
+                            "score": 0.9,
+                            "confidence": 1.0,
+                            "evidence_ids": ["meas_audio_onset_009000"],
+                            "sources": {"audio": True, "hud": False, "motion": True},
+                        },
+                    },
+                    {
+                        "measurement_id": "meas_event_002",
+                        "type": "event",
+                        "start": 9.5,
+                        "end": 9.55,
+                        "value": {
+                            "kind": "ace_banner",
+                            "score": 0.4,
+                            "confidence": 1.0,
+                            "evidence_ids": ["meas_hud_banner_009500"],
+                            "sources": {"audio": False, "hud": True, "motion": False},
+                        },
+                    },
                 ],
             }
         ],
@@ -116,6 +142,8 @@ def test_condense_index_extracts_measurements_and_excerpt() -> None:
     assert evidence["hard_cuts"] == [8.0]
     assert evidence["transitions"][0]["kind"] == "dissolve"
     assert evidence["top_motion_windows"][0]["motion_energy"] == 9.0
+    assert evidence["impact_events"][0] == {"t": 9.0, "kind": "gunshot_impact", "score": 0.9}
+    assert evidence["counts"]["impact_events"] == 2
     assert evidence["shot_ranges"][0]["scene_id"] == "scn_000"
     assert len(evidence["understanding_excerpt"]) == 4000
 

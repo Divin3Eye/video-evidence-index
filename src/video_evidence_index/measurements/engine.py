@@ -26,9 +26,9 @@ from video_evidence_index.measurements.cuts import (
     _mean_abs_diff,
     build_shot_measurements,
     dissolve_event_from_luma_series,
-    dissolve_event_from_window,
     shot_boundaries_from_events,
 )
+from video_evidence_index.measurements.events import EventMeasurer
 from video_evidence_index.measurements.frame_source import FrameSource
 from video_evidence_index.measurements.keyframes import KeyframeMeasurer
 from video_evidence_index.measurements.motion import (
@@ -45,9 +45,12 @@ from video_evidence_index.measurements.saliency import (
     _spectral_residual,
     _standout_regions,
 )
-from video_evidence_index.models.base import Confidence, DeterministicProvenance, Measurement
+from video_evidence_index.models.base import (
+    Confidence,
+    DeterministicProvenance,
+    Measurement,
+)
 from video_evidence_index.utils import media
-
 
 ENGINE_VERSION = "1.2.0"
 DEFAULT_ANALYSIS_WIDTH = 160
@@ -117,6 +120,12 @@ class FastMeasurementEngine:
         measurements.extend(frame_signals.get("appearance_measurements") or [])
         measurements.extend(frame_signals.get("saliency_measurements") or [])
         measurements.extend(audio_measurements)
+        event_measurements, event_seconds = self._measure_events(
+            video_path,
+            ctx,
+            frame_signals.get("motion_measurements") or [],
+        )
+        measurements.extend(event_measurements)
         measurements.append(self._metadata_measurement(probe, video_id))
         measurements.extend(frame_signals.get("keyframe_measurements") or [])
 
@@ -124,6 +133,7 @@ class FastMeasurementEngine:
             "engine_total_s": time.perf_counter() - started,
             "probe_s": float(frame_signals.get("probe_s") or 0.0),
             "audio_s": audio_seconds,
+            "events_s": event_seconds,
             "decode_read_s": float(frame_signals.get("decode_read_s") or 0.0),
             "analyze_cheap_s": float(frame_signals.get("analyze_cheap_s") or 0.0),
             "analyze_heavy_s": float(frame_signals.get("analyze_heavy_s") or 0.0),
@@ -238,7 +248,33 @@ class FastMeasurementEngine:
         measurements: list[Measurement] = []
         try:
             measurements = list(AudioMeasurer().measure(video_path, context))
-        except Exception:
+        except Exception:  # noqa: BLE001
+            measurements = []
+        return measurements, time.perf_counter() - started
+
+    def _measure_events(
+        self,
+        video_path: str,
+        context: dict[str, Any],
+        motion_measurements: list[Measurement],
+    ) -> tuple[list[Measurement], float]:
+        """Run the deterministic event measurer with motion support and time it.
+
+        Args:
+            video_path: Local filesystem path to the source video.
+            context: Optional pipeline context carrying artifacts and configuration.
+            motion_measurements: Motion windows used only as supporting evidence.
+
+        Returns:
+            A tuple of event measurements (possibly empty when evidence is unavailable)
+            and the elapsed measurement seconds.
+        """
+        started = time.perf_counter()
+        event_context: dict[str, Any] = dict(context)
+        event_context["motion_measurements"] = list(motion_measurements)
+        try:
+            measurements = list(EventMeasurer().measure(video_path, event_context))
+        except Exception:  # noqa: BLE001
             measurements = []
         return measurements, time.perf_counter() - started
 
@@ -283,7 +319,7 @@ class FastMeasurementEngine:
         color_levels = int(merged.get("dominant_color_levels") or DEFAULT_DOMINANT_COLOR_LEVELS)
 
         frame_duration = 1.0 / fps if fps > 0.0 else 1.0 / DEFAULT_FRAME_DURATION_SECONDS
-        frames_per_window = max(2, int(round(fade_window_seconds * fps))) if fps > 0.0 else 5
+        frames_per_window = max(2, round(fade_window_seconds * fps)) if fps > 0.0 else 5
         base_interval_seconds = 1.0 / motion_fps if motion_fps > 0.0 else 1.0 / DEFAULT_FRAME_DURATION_SECONDS
         source = FrameSource(video_path, width, height, fps, analysis_width=analysis_width, frame_interval=1)
         events: list[dict[str, Any]] = []

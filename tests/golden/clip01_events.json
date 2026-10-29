@@ -1,0 +1,34 @@
+{
+  "video": "/workspace/vei-test/clip01/clip01.mp4",
+  "video_id": "clip01",
+  "windows": [
+    {
+      "label": "first kill impact",
+      "start": 4.55,
+      "end": 5.25,
+      "kinds": ["gunshot_impact"],
+      "min_count": 1
+    },
+    {
+      "label": "second kill impact",
+      "start": 5.65,
+      "end": 6.35,
+      "kinds": ["gunshot_impact"],
+      "min_count": 1
+    },
+    {
+      "label": "late kill impact",
+      "start": 7.9,
+      "end": 9.2,
+      "kinds": ["gunshot_impact"],
+      "min_count": 1
+    },
+    {
+      "label": "ace/banner flash at hard cut",
+      "start": 8.55,
+      "end": 9.35,
+      "kinds": ["ace_banner"],
+      "min_count": 1
+    }
+  ]
+}

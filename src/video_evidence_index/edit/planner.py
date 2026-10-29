@@ -36,6 +36,7 @@ UNDERSTANDING_EXCERPT_CHARS = 4000
 MAX_CUTS = 80
 MAX_MOTION_WINDOWS = 10
 MAX_SHOT_RANGES = 60
+MAX_IMPACT_EVENTS = 20
 MAX_SCHEMA_CHARS = 12000
 PLAN_SCHEMA_VERSION = "0.1.0"
 
@@ -186,6 +187,36 @@ def _extract_cuts(
     return sorted(cuts), transitions
 
 
+def _extract_impact_events(
+    measurements: Sequence[Mapping[str, Any]],
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Extract the highest-scoring deterministic impact events from an index.
+
+    Args:
+        measurements: Index measurements of type ``event``.
+        limit: Maximum number of events to return.
+
+    Returns:
+        Event dictionaries with ``t``, ``kind`` and ``score`` sorted by score then time.
+    """
+    events: list[dict[str, Any]] = []
+    for measurement in measurements:
+        if measurement.get("type") != "event":
+            continue
+        value = measurement.get("value")
+        if not isinstance(value, Mapping):
+            continue
+        timestamp = _round(measurement.get("start"))
+        kind = str(value.get("kind") or "")
+        score = _round(value.get("score"), 3)
+        if timestamp is None or not kind:
+            continue
+        events.append({"t": timestamp, "kind": kind, "score": score or 0.0})
+    events.sort(key=lambda item: (-float(item.get("score") or 0.0), float(item.get("t") or 0.0)))
+    return events[:limit]
+
+
 def _shot_ranges_from_scenes(
     scenes: Sequence[Mapping[str, Any]],
     cuts: Sequence[float],
@@ -291,6 +322,7 @@ def condense_index(
         cuts,
         duration_seconds,
     )
+    impact_events = _extract_impact_events(measurements, MAX_IMPACT_EVENTS)
     condensed: dict[str, Any] = {
         "video_id": str(video.get("video_id") or ""),
         "duration_seconds": _round(duration_seconds),
@@ -304,11 +336,13 @@ def condense_index(
         "hard_cuts": cuts[:max_cuts],
         "transitions": transitions[:max_cuts],
         "top_motion_windows": motion_windows[:max_motion_windows],
+        "impact_events": impact_events,
         "shot_ranges": shot_ranges[:max_shot_ranges],
         "counts": {
             "hard_cuts": len(cuts),
             "transitions": len(transitions),
             "motion_windows": len(motion_windows),
+            "impact_events": len(impact_events),
             "shot_ranges": len(shot_ranges),
         },
     }
@@ -1106,6 +1140,7 @@ def generate_edit_plan(
 __all__ = [
     "DEFAULT_PLANNER_MODEL",
     "MAX_CUTS",
+    "MAX_IMPACT_EVENTS",
     "MAX_MOTION_WINDOWS",
     "MAX_SCHEMA_CHARS",
     "MAX_SHOT_RANGES",

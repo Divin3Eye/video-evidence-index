@@ -12,12 +12,15 @@ from video_evidence_index.measurements.audio import AudioMeasurer
 from video_evidence_index.measurements.base import MeasurementRunner
 from video_evidence_index.measurements.cuts import CutMeasurer
 from video_evidence_index.measurements.engine import FastMeasurementEngine
+from video_evidence_index.measurements.events import EventMeasurer
 from video_evidence_index.measurements.keyframes import KeyframeMeasurer
 from video_evidence_index.measurements.metadata import MetadataMeasurer
 from video_evidence_index.measurements.motion import MotionMeasurer
 from video_evidence_index.measurements.saliency import SaliencyMeasurer
-from video_evidence_index.models.base import Confidence, DeterministicProvenance, Measurement
-
+from video_evidence_index.models.base import (
+    Confidence,
+    Measurement,
+)
 
 MEASURER_ORDER: tuple[str, ...] = (
     "shots",
@@ -25,6 +28,7 @@ MEASURER_ORDER: tuple[str, ...] = (
     "appearance",
     "saliency",
     "audio",
+    "event",
     "metadata",
     "keyframe",
 )
@@ -136,6 +140,7 @@ class DeterministicMeasurementRunner(MeasurementRunner):
             "appearance": lambda: AppearanceMeasurer().measure(video_path, context),
             "saliency": lambda: SaliencyMeasurer().measure(video_path, context),
             "audio": lambda: AudioMeasurer().measure(video_path, context),
+            "event": lambda: EventMeasurer().measure(video_path, context),
             "metadata": lambda: MetadataMeasurer().measure(video_path, context),
             "keyframe": lambda: KeyframeMeasurer(artifacts_dir=artifacts_dir).measure(video_path, context),
         }
@@ -145,8 +150,8 @@ class DeterministicMeasurementRunner(MeasurementRunner):
         for kind in MEASURER_ORDER:
             try:
                 results = factories[kind]()
-            except Exception:
-                continue
+            except Exception:  # noqa: BLE001
+                results = []
             for measurement in results:
                 counters[kind] = counters.get(kind, 0) + 1
                 measurement.measurement_id = f"meas_{kind}_{counters[kind]:03d}"
@@ -158,10 +163,10 @@ class DeterministicMeasurementRunner(MeasurementRunner):
 
 
 __all__ = [
-    "DeterministicMeasurementRunner",
     "LEGACY_MEASURE_ENV_VAR",
     "MEASURER_ORDER",
     "_MEASUREMENT_ID_PATTERN",
+    "DeterministicMeasurementRunner",
     "_video_id_from_path",
 ]
 

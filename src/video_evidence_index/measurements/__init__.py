@@ -5,6 +5,7 @@ from video_evidence_index.measurements.audio import AudioMeasurer
 from video_evidence_index.measurements.base import MeasurementRunner
 from video_evidence_index.measurements.cuts import CutMeasurer
 from video_evidence_index.measurements.engine import FastMeasurementEngine
+from video_evidence_index.measurements.events import EventMeasurer
 from video_evidence_index.measurements.keyframes import KeyframeMeasurer
 from video_evidence_index.measurements.metadata import MetadataMeasurer
 from video_evidence_index.measurements.motion import MotionMeasurer
@@ -16,6 +17,7 @@ __all__ = [
     "AudioMeasurer",
     "CutMeasurer",
     "DeterministicMeasurementRunner",
+    "EventMeasurer",
     "FastMeasurementEngine",
     "KeyframeMeasurer",
     "MeasurementRunner",

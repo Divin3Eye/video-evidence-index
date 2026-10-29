@@ -100,6 +100,7 @@ MeasurementType = Literal[
     "appearance",
     "saliency",
     "audio",
+    "event",
     "metadata",
     "keyframe",
 ]
