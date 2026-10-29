@@ -73,6 +73,50 @@ def _dominant_color_hex(frame: np.ndarray, levels: int) -> str:
     return f"#{min(255, red * step):02x}{min(255, green * step):02x}{min(255, blue * step):02x}"
 
 
+def appearance_measurement_from_sample(
+    video_id: str,
+    sample: dict[str, Any],
+    measurement_index: int,
+    params: dict[str, Any],
+) -> Measurement:
+    """Build a deterministic appearance measurement from a sampled frame.
+
+    Args:
+        video_id: Identifier of the video the sample belongs to.
+        sample: Sample dictionary with ``start``, ``end`` and appearance stat fields.
+        measurement_index: One-based appearance measurement index for the stable id.
+        params: Deterministic appearance parameters forwarded to provenance.
+
+    Returns:
+        The deterministic appearance measurement for the sampled frame.
+    """
+    return Measurement(
+        measurement_id=f"meas_appearance_{measurement_index:03d}",
+        video_id=video_id,
+        type="appearance",
+        start=float(sample["start"]),
+        end=float(sample["end"]),
+        value={
+            "brightness_mean": sample["brightness_mean"],
+            "contrast": sample["contrast"],
+            "saturation_mean": sample["saturation_mean"],
+            "sharpness_laplacian_variance": sample["sharpness_laplacian_variance"],
+            "dominant_color": sample["dominant_color"],
+            "black_frame": bool(sample["black_frame"]),
+            "frozen_frame": bool(sample["frozen_frame"]),
+            "frame_index": int(sample["frame_index"]),
+        },
+        confidence=Confidence(score=1.0, rationale="deterministic/exact"),
+        provenance=DeterministicProvenance(
+            type="deterministic",
+            algorithm="opencv_appearance",
+            version=APPEARANCE_VERSION,
+            params=params,
+        ),
+        exact=True,
+    )
+
+
 class AppearanceMeasurer:
     """Deterministic appearance measurer (non-ML).
 
@@ -162,30 +206,11 @@ class AppearanceMeasurer:
         measurements: list[Measurement] = []
         for sample in samples:
             measurements.append(
-                Measurement(
-                    measurement_id=f"meas_appearance_{len(measurements) + 1:03d}",
+                appearance_measurement_from_sample(
                     video_id="",
-                    type="appearance",
-                    start=float(sample["start"]),
-                    end=float(sample["end"]),
-                    value={
-                        "brightness_mean": sample["brightness_mean"],
-                        "contrast": sample["contrast"],
-                        "saturation_mean": sample["saturation_mean"],
-                        "sharpness_laplacian_variance": sample["sharpness_laplacian_variance"],
-                        "dominant_color": sample["dominant_color"],
-                        "black_frame": bool(sample["black_frame"]),
-                        "frozen_frame": bool(sample["frozen_frame"]),
-                        "frame_index": int(sample["frame_index"]),
-                    },
-                    confidence=Confidence(score=1.0, rationale="deterministic/exact"),
-                    provenance=DeterministicProvenance(
-                        type="deterministic",
-                        algorithm="opencv_appearance",
-                        version=APPEARANCE_VERSION,
-                        params={"frame_interval": frame_interval, "black_luma_threshold": black_threshold},
-                    ),
-                    exact=True,
+                    sample=sample,
+                    measurement_index=len(measurements) + 1,
+                    params={"frame_interval": frame_interval, "black_luma_threshold": black_threshold},
                 )
             )
 

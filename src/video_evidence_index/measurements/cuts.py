@@ -16,6 +16,7 @@ DEFAULT_FADE_WINDOW_SECONDS = 0.5
 DEFAULT_FADE_ENERGY_THRESHOLD = 3.0
 DEFAULT_MIN_EVENT_GAP_SECONDS = 0.25
 DEFAULT_BLACK_LUMA_THRESHOLD = 16.0
+MONO_BLEND_TOLERANCE = 1.0
 MEASUREMENT_VERSION = "1.0.0"
 
 
@@ -48,6 +49,153 @@ def _mean_abs_diff(first: np.ndarray, second: np.ndarray) -> float:
     if first.size == 0 or second.size == 0 or first.shape != second.shape:
         return 0.0
     return float(np.mean(np.abs(first.astype(np.float32) - second.astype(np.float32))))
+
+
+def hard_cut_events(
+    pairs: list[tuple[float, float, np.ndarray, np.ndarray]],
+    frame_diff_threshold: float,
+) -> list[dict[str, Any]]:
+    """Return hard cut events from consecutive frame pairs exceeding the diff threshold.
+
+    Args:
+        pairs: Consecutive frame pairs as ``(start_time, end_time, from_frame, to_frame)``.
+        frame_diff_threshold: Mean pixel difference above which a transition is a hard cut.
+
+    Returns:
+        A list of hard cut events keyed by the start of the transitioned frame.
+    """
+    events: list[dict[str, Any]] = []
+    for start_time, end_time, from_frame, to_frame in pairs:
+        if _mean_abs_diff(from_frame, to_frame) > frame_diff_threshold:
+            events.append({"kind": "cut", "start": float(end_time), "end": float(end_time)})
+    return events
+
+
+def dissolve_event_from_window(
+    window_pairs: list[tuple[float, float, np.ndarray, np.ndarray]],
+    fade_energy_threshold: float,
+    frame_diff_threshold: float,
+    min_blend_frames: int = 3,
+) -> dict[str, Any] | None:
+    """Return a dissolve/fade event when a window shows a sustained monotonic blend.
+
+    A transition qualifies only when the window spans several frames, the mean pixel
+    difference stays above the fade energy threshold, never reaches the hard-cut diff
+    threshold, and the diffs blend monotonically (no abrupt re-entry).
+
+    Args:
+        window_pairs: Consecutive frame pairs inside the sliding window.
+        fade_energy_threshold: Mean diff above which a transition is gradual.
+        frame_diff_threshold: Mean diff at or above which a transition is a hard cut.
+        min_blend_frames: Minimum number of frames a dissolve window must span.
+
+    Returns:
+        The dissolve/fade event dictionary, or ``None`` when the window is not gradual.
+    """
+    if len(window_pairs) < min_blend_frames:
+        return None
+    diffs = [_mean_abs_diff(from_frame, to_frame) for _, _, from_frame, to_frame in window_pairs]
+    window_max = max(diffs) if diffs else 0.0
+    window_mean = float(sum(diffs) / len(diffs)) if diffs else 0.0
+    if window_mean <= fade_energy_threshold or window_max >= frame_diff_threshold:
+        return None
+    for previous_value, current_value in zip(diffs, diffs[1:]):
+        if current_value < previous_value - MONO_BLEND_TOLERANCE:
+            return None
+    first_frame = float(window_pairs[0][0])
+    last_frame = float(window_pairs[-1][1])
+    before_gray = _to_gray(window_pairs[0][2])
+    after_gray = _to_gray(window_pairs[-1][3])
+    before_luma = float(before_gray.mean()) if before_gray.size else 0.0
+    after_luma = float(after_gray.mean()) if after_gray.size else 0.0
+    kind = "dissolve" if before_luma > DEFAULT_BLACK_LUMA_THRESHOLD and after_luma > DEFAULT_BLACK_LUMA_THRESHOLD else "fade"
+    return {"kind": kind, "start": first_frame, "end": last_frame}
+
+
+def merge_shot_events(
+    events: list[dict[str, Any]],
+    min_event_gap_seconds: float,
+) -> list[dict[str, Any]]:
+    """Sort shot events by start time and merge near-duplicate boundaries.
+
+    Args:
+        events: Shot boundary events with ``kind`` and ``start``/``end`` fields.
+        min_event_gap_seconds: Minimum separation kept between merged events.
+
+    Returns:
+        A sorted list of unique shot events.
+    """
+    ordered = sorted(events, key=lambda event: (float(event["start"]), float(event["end"])))
+    unique: list[dict[str, Any]] = []
+    for event in ordered:
+        if unique and abs(float(event["start"]) - float(unique[-1]["start"])) < min_event_gap_seconds:
+            continue
+        unique.append(event)
+    return unique
+
+
+def build_shot_measurements(
+    events: list[dict[str, Any]],
+    video_id: str,
+    min_event_gap_seconds: float,
+    params: dict[str, Any],
+) -> list[Measurement]:
+    """Build shot boundary measurements from sorted shot events.
+
+    Args:
+        events: Shot boundary events with ``kind`` and ``start``/``end`` fields.
+        video_id: Identifier of the video the events belong to.
+        min_event_gap_seconds: Minimum separation between merged events.
+        params: Deterministic detector parameters forwarded to provenance.
+
+    Returns:
+        The deterministic shot measurements for hard cuts and gradual transitions.
+    """
+    unique_events = merge_shot_events(events, min_event_gap_seconds)
+    measurements: list[Measurement] = []
+    for index, event in enumerate(unique_events, start=1):
+        kind = str(event["kind"])
+        start = float(event["start"])
+        end = float(event["end"])
+        if kind == "cut":
+            value: dict[str, Any] = {
+                "kind": "cut",
+                "cut_id": f"cut_{index:03d}",
+                "start": start,
+                "end": end,
+            }
+            algorithm = "opencv_histogram"
+        else:
+            value = {
+                "kind": kind,
+                "fade_id": f"fade_{index:03d}",
+                "start": start,
+                "end": end,
+            }
+            algorithm = "opencv_luma_window"
+        measurements.append(
+            Measurement(
+                measurement_id=f"meas_shots_{index:03d}",
+                video_id=video_id,
+                type="shots",
+                start=start,
+                end=end,
+                value=value,
+                confidence=Confidence(score=1.0, rationale="deterministic/exact"),
+                provenance=DeterministicProvenance(
+                    type="deterministic",
+                    algorithm=algorithm,
+                    version=MEASUREMENT_VERSION,
+                    params={
+                        "frame_diff_threshold": float(params.get("frame_diff_threshold") or DEFAULT_FRAME_DIFF_THRESHOLD),
+                        "fade_window_seconds": float(params.get("fade_window_seconds") or DEFAULT_FADE_WINDOW_SECONDS),
+                        "fade_energy_threshold": float(params.get("fade_energy_threshold") or DEFAULT_FADE_ENERGY_THRESHOLD),
+                    },
+                ),
+                exact=True,
+            )
+        )
+    return measurements
 
 
 def _video_id_for(path: str) -> str:
@@ -183,10 +331,7 @@ class CutMeasurer:
                 next_timestamp, next_frame = current
                 pairs.append((timestamp, next_timestamp, frame, next_frame))
                 previous = current
-            for start_time, end_time, from_frame, to_frame in pairs:
-                difference = _mean_abs_diff(from_frame, to_frame)
-                if difference > frame_diff_threshold:
-                    events.append({"kind": "cut", "start": end_time, "end": end_time})
+            events.extend(hard_cut_events(pairs, frame_diff_threshold))
 
             if fade_window_seconds > 0.0 and pairs:
                 frames_per_window = max(2, int(round(fade_window_seconds * fps))) if fps > 0.0 else 5
@@ -201,73 +346,24 @@ class CutMeasurer:
                 if current_window:
                     windows.append(current_window)
                 for window_pairs in windows:
-                    diffs = [_mean_abs_diff(from_frame, to_frame) for _, _, from_frame, to_frame in window_pairs]
-                    window_max = max(diffs) if diffs else 0.0
-                    window_mean = sum(diffs) / len(diffs) if diffs else 0.0
-                    if window_mean > fade_energy_threshold and window_max < frame_diff_threshold:
-                        first_frame = window_pairs[0][0]
-                        last_frame = window_pairs[-1][1]
-                        before_gray = _to_gray(window_pairs[0][2])
-                        after_gray = _to_gray(window_pairs[-1][3])
-                        before_luma = float(before_gray.mean()) if before_gray.size else 0.0
-                        after_luma = float(after_gray.mean()) if after_gray.size else 0.0
-                        kind = "dissolve" if before_luma > DEFAULT_BLACK_LUMA_THRESHOLD and after_luma > DEFAULT_BLACK_LUMA_THRESHOLD else "fade"
-                        events.append({"kind": kind, "start": first_frame, "end": last_frame})
+                    event = dissolve_event_from_window(window_pairs, fade_energy_threshold, frame_diff_threshold)
+                    if event is not None:
+                        events.append(event)
 
         for event in self._pyscenedetect_cuts(video_path, min_event_gap_seconds):
             if all(abs(float(event["start"]) - float(existing["start"])) >= min_event_gap_seconds for existing in events):
                 events.append(event)
 
-        events = sorted(events, key=lambda event: (float(event["start"]), float(event["end"])))
-        unique_events: list[dict[str, Any]] = []
-        for event in events:
-            if unique_events and abs(float(event["start"]) - float(unique_events[-1]["start"])) < min_event_gap_seconds:
-                continue
-            unique_events.append(event)
-
-        measurements: list[Measurement] = []
-        for index, event in enumerate(unique_events, start=1):
-            kind = str(event["kind"])
-            start = float(event["start"])
-            end = float(event["end"])
-            if kind == "cut":
-                value: dict[str, Any] = {
-                    "kind": "cut",
-                    "cut_id": f"cut_{index:03d}",
-                    "start": start,
-                    "end": end,
-                }
-                algorithm = "opencv_histogram"
-            else:
-                value = {
-                    "kind": kind,
-                    "fade_id": f"fade_{index:03d}",
-                    "start": start,
-                    "end": end,
-                }
-                algorithm = "opencv_luma_window"
-            measurements.append(
-                Measurement(
-                    measurement_id=f"meas_shots_{index:03d}",
-                    video_id=_video_id_for(video_path),
-                    type="shots",
-                    start=start,
-                    end=end,
-                    value=value,
-                    confidence=Confidence(score=1.0, rationale="deterministic/exact"),
-                    provenance=DeterministicProvenance(
-                        type="deterministic",
-                        algorithm=algorithm,
-                        version=MEASUREMENT_VERSION,
-                        params={
-                            "frame_diff_threshold": frame_diff_threshold,
-                            "fade_window_seconds": fade_window_seconds,
-                            "fade_energy_threshold": fade_energy_threshold,
-                        },
-                    ),
-                    exact=True,
-                )
-            )
+        measurements = build_shot_measurements(
+            events,
+            _video_id_for(video_path),
+            min_event_gap_seconds,
+            {
+                "frame_diff_threshold": frame_diff_threshold,
+                "fade_window_seconds": fade_window_seconds,
+                "fade_energy_threshold": fade_energy_threshold,
+            },
+        )
         return measurements
 
     def _pyscenedetect_cuts(self, video_path: str, min_event_gap_seconds: float) -> list[dict[str, Any]]:

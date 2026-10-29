@@ -19,6 +19,7 @@ FLOW_ITERATIONS = 20
 FLOW_POLY_N = 3
 FLOW_POLY_SIGMA = 1.0
 FLOW_FLAGS = 0
+FROZEN_FLOW_EPSILON = 0.25
 MEASUREMENT_VERSION = "1.0.0"
 
 
@@ -77,6 +78,51 @@ def _mean_magnitude(flow: np.ndarray) -> float:
     return float(np.mean(magnitudes)) if magnitudes.size else 0.0
 
 
+def flow_magnitude_between(from_gray: np.ndarray, to_gray: np.ndarray) -> float:
+    """Compute the mean optical flow magnitude between two grayscale frames.
+
+    Args:
+        from_gray: Reference grayscale frame.
+        to_gray: Target grayscale frame.
+
+    Returns:
+        The mean flow magnitude in pixels; ``0.0`` for degenerate frame pairs.
+    """
+    if from_gray is None or to_gray is None or from_gray.size == 0 or to_gray.size == 0 or from_gray.shape != to_gray.shape:
+        return 0.0
+    return _mean_magnitude(_compute_flow(from_gray, to_gray))
+
+
+def frame_is_frozen(
+    from_gray: np.ndarray | None,
+    to_gray: np.ndarray | None,
+    diff: float,
+    frozen_diff_threshold: float,
+    flow_epsilon: float = FROZEN_FLOW_EPSILON,
+) -> bool:
+    """Return whether a frame pair counts as frozen.
+
+    A frame pair is frozen only when the pixel difference stays below ``frozen_diff_threshold``
+    and the residual optical flow is negligible. Slow global zoom (Ken Burns) yields small pixel
+    differences but detectable radial flow, so it is not flagged as frozen.
+
+    Args:
+        from_gray: Reference grayscale frame.
+        to_gray: Target grayscale frame.
+        diff: Mean absolute pixel difference between the frames.
+        frozen_diff_threshold: Pixel difference below which frames are considered static.
+        flow_epsilon: Maximum mean optical flow magnitude treated as residual motion.
+
+    Returns:
+        True when the frame pair is frozen; False when content moved or changed.
+    """
+    if from_gray is None or to_gray is None or from_gray.size == 0 or to_gray.size == 0 or from_gray.shape != to_gray.shape:
+        return True
+    if diff >= frozen_diff_threshold:
+        return False
+    return flow_magnitude_between(from_gray, to_gray) <= flow_epsilon
+
+
 def _classify_camera_movement(
     from_gray: np.ndarray,
     to_gray: np.ndarray,
@@ -101,8 +147,6 @@ def _classify_camera_movement(
     Returns:
         The camera movement label (``static``, ``pan``, ``tilt``, ``zoom`` or ``unknown``).
     """
-    if mean_magnitude < static_threshold:
-        return "static"
     flow = _compute_flow(from_gray, to_gray)
     magnitudes = np.linalg.norm(flow, axis=2)
     height, width = magnitudes.shape
@@ -118,6 +162,8 @@ def _classify_camera_movement(
         outer_mean = float(np.mean(magnitudes[outer_mask])) if outer_mask.any() else 0.0
         if outer_mean > inner_mean * 1.2:
             return "zoom"
+    if mean_magnitude < static_threshold:
+        return "static"
     mean_x = float(np.mean(flow[:, :, 0]))
     mean_y = float(np.mean(flow[:, :, 1]))
     if abs(mean_x) > abs(mean_y):

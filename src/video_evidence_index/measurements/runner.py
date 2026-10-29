@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import tempfile
 from typing import Any
@@ -10,6 +11,7 @@ from video_evidence_index.measurements.appearance import AppearanceMeasurer
 from video_evidence_index.measurements.audio import AudioMeasurer
 from video_evidence_index.measurements.base import MeasurementRunner
 from video_evidence_index.measurements.cuts import CutMeasurer
+from video_evidence_index.measurements.engine import FastMeasurementEngine
 from video_evidence_index.measurements.keyframes import KeyframeMeasurer
 from video_evidence_index.measurements.metadata import MetadataMeasurer
 from video_evidence_index.measurements.motion import MotionMeasurer
@@ -26,6 +28,7 @@ MEASURER_ORDER: tuple[str, ...] = (
     "metadata",
     "keyframe",
 )
+LEGACY_MEASURE_ENV_VAR = "VEI_LEGACY_MEASURE"
 _MEASUREMENT_ID_PATTERN = re.compile(r"^meas_[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
@@ -48,18 +51,20 @@ def _video_id_from_path(video_path: str) -> str:
 class DeterministicMeasurementRunner(MeasurementRunner):
     """Runs the deterministic, non-ML measurement layer over a source video.
 
-    The runner composes the individual deterministic measurers in a fixed order,
-    abstains (skips) measurers that fail, and assigns stable measurement identifiers
-    of the form ``meas_<type>_<index>`` per measurement kind.
+    The runner prefers the :class:`FastMeasurementEngine` single decode pass. The previous
+    per-measurer decode path remains available behind the ``VEI_LEGACY_MEASURE=1`` environment
+    flag.
     """
 
-    def __init__(self, artifacts_dir: str | None = None) -> None:
+    def __init__(self, artifacts_dir: str | None = None, engine: FastMeasurementEngine | None = None) -> None:
         """Configure the runner.
 
         Args:
             artifacts_dir: Optional default artifacts workdir forwarded to measurers.
+            engine: Optional fast measurement engine override.
         """
         self.artifacts_dir = artifacts_dir
+        self.engine = engine
 
     def measure(
         self, video_path: str, context: dict[str, Any] | None = None
@@ -74,7 +79,7 @@ class DeterministicMeasurementRunner(MeasurementRunner):
             Deterministic measurements with exact timestamps and confidence 1.0.
 
         Raises:
-            Exception: Re-raises probe/decoding failures so the caller can abstain.
+            MeasurementError: If the fast measurement engine probe fails so the caller abstains.
         """
         ctx: dict[str, Any] = dict(context) if context is not None else {}
         artifacts_dir = str(ctx.get("artifacts_dir") or self.artifacts_dir or tempfile.mkdtemp(prefix="vei_measurements_"))
@@ -84,14 +89,55 @@ class DeterministicMeasurementRunner(MeasurementRunner):
         if ingest is not None and hasattr(ingest, "video_id"):
             video_id = str(ingest.video_id)
 
+        if self.engine is not None or os.environ.get(LEGACY_MEASURE_ENV_VAR) != "1":
+            engine = self.engine or FastMeasurementEngine()
+            measurements = list(engine.measure(video_path, ctx))
+        else:
+            measurements = self._measure_with_measurers(video_path, ctx, video_id)
+
+        by_kind: dict[str, list[Measurement]] = {}
+        for measurement in measurements:
+            by_kind.setdefault(str(measurement.type), []).append(measurement)
+        result: list[Measurement] = []
+        counters: dict[str, int] = {}
+        for kind in MEASURER_ORDER:
+            for measurement in by_kind.get(kind, []):
+                counters[kind] = counters.get(kind, 0) + 1
+                measurement.measurement_id = f"meas_{kind}_{counters[kind]:03d}"
+                measurement.video_id = video_id
+                measurement.confidence = Confidence(score=1.0, rationale="deterministic/exact")
+                measurement.exact = True
+                result.append(measurement)
+        return result
+
+    def _measure_with_measurers(
+        self,
+        video_path: str,
+        context: dict[str, Any],
+        video_id: str,
+    ) -> list[Measurement]:
+        """Run the legacy per-measurer measurement path.
+
+        Args:
+            video_path: Local filesystem path to the source video.
+            context: Optional pipeline context carrying artifacts and configuration.
+            video_id: Identifier of the video being measured.
+
+        Returns:
+            Deterministic measurements emitted by the individual measurers.
+
+        Raises:
+            Exception: Re-raises probe/decoding failures so the caller can abstain.
+        """
+        artifacts_dir = str(context.get("artifacts_dir") or self.artifacts_dir or tempfile.mkdtemp(prefix="vei_measurements_"))
         factories = {
-            "shots": lambda: CutMeasurer().measure(video_path, ctx),
-            "motion": lambda: MotionMeasurer().measure(video_path, ctx),
-            "appearance": lambda: AppearanceMeasurer().measure(video_path, ctx),
-            "saliency": lambda: SaliencyMeasurer().measure(video_path, ctx),
-            "audio": lambda: AudioMeasurer().measure(video_path, ctx),
-            "metadata": lambda: MetadataMeasurer().measure(video_path, ctx),
-            "keyframe": lambda: KeyframeMeasurer(artifacts_dir=artifacts_dir).measure(video_path, ctx),
+            "shots": lambda: CutMeasurer().measure(video_path, context),
+            "motion": lambda: MotionMeasurer().measure(video_path, context),
+            "appearance": lambda: AppearanceMeasurer().measure(video_path, context),
+            "saliency": lambda: SaliencyMeasurer().measure(video_path, context),
+            "audio": lambda: AudioMeasurer().measure(video_path, context),
+            "metadata": lambda: MetadataMeasurer().measure(video_path, context),
+            "keyframe": lambda: KeyframeMeasurer(artifacts_dir=artifacts_dir).measure(video_path, context),
         }
 
         measurements: list[Measurement] = []
@@ -113,6 +159,7 @@ class DeterministicMeasurementRunner(MeasurementRunner):
 
 __all__ = [
     "DeterministicMeasurementRunner",
+    "LEGACY_MEASURE_ENV_VAR",
     "MEASURER_ORDER",
     "_MEASUREMENT_ID_PATTERN",
     "_video_id_from_path",

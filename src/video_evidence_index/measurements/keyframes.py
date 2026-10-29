@@ -38,22 +38,40 @@ class KeyframeMeasurer:
     timestamp-grounded paths recorded in the emitted measurements.
     """
 
-    def __init__(self, params: dict[str, Any] | None = None, artifacts_dir: str | None = None) -> None:
+    def __init__(
+        self,
+        params: dict[str, Any] | None = None,
+        artifacts_dir: str | None = None,
+        boundaries: list[tuple[float, float]] | None = None,
+        salient_timestamps: list[float] | None = None,
+    ) -> None:
         """Configure the keyframe measurer.
 
         Args:
             params: Optional overrides; currently unused but kept for interface symmetry.
             artifacts_dir: Optional workdir for saved keyframe images.
+            boundaries: Optional precomputed shot boundaries ``(start, end)`` windows.
+            salient_timestamps: Optional precomputed salient event timestamps to keyframe.
         """
         self.params = dict(params or {})
         self.artifacts_dir = artifacts_dir
+        self.boundaries = boundaries
+        self.salient_timestamps = salient_timestamps
 
-    def measure(self, video_path: str, context: dict[str, Any] | None = None) -> list[Measurement]:
+    def measure(
+        self,
+        video_path: str,
+        context: dict[str, Any] | None = None,
+        boundaries: list[tuple[float, float]] | None = None,
+        salient_timestamps: list[float] | None = None,
+    ) -> list[Measurement]:
         """Return deterministic keyframe measurements with exact timestamps.
 
         Args:
             video_path: Local filesystem path to the source video.
             context: Optional pipeline context carrying artifacts and configuration.
+            boundaries: Optional precomputed shot boundaries ``(start, end)`` windows.
+            salient_timestamps: Optional precomputed salient event timestamps to keyframe.
 
         Returns:
             A list of ``keyframe`` measurements referencing saved keyframe images.
@@ -73,8 +91,8 @@ class KeyframeMeasurer:
 
         measurements: list[Measurement] = []
         if duration_seconds > 0.0 and width > 0 and height > 0:
-            boundaries = self._shot_boundaries(video_path, context, duration_seconds)
-            for index, (start, end) in enumerate(boundaries, start=1):
+            resolved_boundaries = boundaries if boundaries is not None else self._shot_boundaries(video_path, context, duration_seconds)
+            for index, (start, end) in enumerate(resolved_boundaries, start=1):
                 shot_id = f"shot_{index:03d}"
                 timestamp = float((start + end) / 2.0)
                 frame_bytes = media.extract_keyframe(video_path, timestamp)
@@ -103,30 +121,32 @@ class KeyframeMeasurer:
                         exact=True,
                     )
                 )
-            for saliency in SaliencyMeasurer().measure(video_path, context):
-                timestamp = float(saliency.start)
-                frame_bytes = media.extract_keyframe(video_path, timestamp)
+            salient_source = salient_timestamps if salient_timestamps is not None else [
+                float(saliency.start) for saliency in SaliencyMeasurer().measure(video_path, context)
+            ]
+            for timestamp in salient_source:
+                frame_bytes = media.extract_keyframe(video_path, float(timestamp))
                 salient_dir = keyframe_root / video_id / "salient"
                 salient_dir.mkdir(parents=True, exist_ok=True)
-                (salient_dir / f"{timestamp:.3f}.jpg").write_bytes(frame_bytes)
+                (salient_dir / f"{float(timestamp):.3f}.jpg").write_bytes(frame_bytes)
                 measurements.append(
                     Measurement(
                         measurement_id=f"meas_keyframe_{len(measurements) + 1:03d}",
                         video_id=video_id,
                         type="keyframe",
-                        start=timestamp,
-                        end=timestamp,
+                        start=float(timestamp),
+                        end=float(timestamp),
                         value={
-                            "ref": f"keyframes/{video_id}/salient/{timestamp:.3f}.jpg",
+                            "ref": f"keyframes/{video_id}/salient/{float(timestamp):.3f}.jpg",
                             "event": "salient",
-                            "timestamp_seconds": timestamp,
+                            "timestamp_seconds": float(timestamp),
                         },
                         confidence=Confidence(score=1.0, rationale="deterministic/exact"),
                         provenance=DeterministicProvenance(
                             type="deterministic",
                             algorithm="ffmpeg",
                             version="1.0.0",
-                            params={"timestamp_seconds": timestamp},
+                            params={"timestamp_seconds": float(timestamp)},
                         ),
                         exact=True,
                     )
