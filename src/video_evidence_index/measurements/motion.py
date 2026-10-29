@@ -20,6 +20,7 @@ FLOW_POLY_N = 3
 FLOW_POLY_SIGMA = 1.0
 FLOW_FLAGS = 0
 FROZEN_FLOW_EPSILON = 0.25
+NEGLIGIBLE_FLOW_EPSILON = 1e-6
 MEASUREMENT_VERSION = "1.0.0"
 
 
@@ -160,7 +161,7 @@ def _classify_camera_movement(
         outer_mask = distance >= 0.75 * max_distance
         inner_mean = float(np.mean(magnitudes[inner_mask])) if inner_mask.any() else 0.0
         outer_mean = float(np.mean(magnitudes[outer_mask])) if outer_mask.any() else 0.0
-        if outer_mean > inner_mean * 1.2:
+        if outer_mean > inner_mean * 1.2 and mean_magnitude > NEGLIGIBLE_FLOW_EPSILON:
             return "zoom"
     if mean_magnitude < static_threshold:
         return "static"

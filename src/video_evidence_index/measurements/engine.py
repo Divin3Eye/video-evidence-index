@@ -305,10 +305,10 @@ class FastMeasurementEngine:
             loop_started = time.perf_counter()
             while current is not None:
                 timestamp, frame = current
+                gray = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY) if frame.ndim == 3 and frame.shape[2] >= 3 else frame
                 if prev_pair is not None:
                     prev_timestamp, prev_frame = prev_pair
                     difference = _mean_abs_diff(prev_frame, frame)
-                    gray = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY) if frame.ndim == 3 and frame.shape[2] >= 3 else frame
                     luma_mean = float(np.mean(gray)) if gray.size else 0.0
                     luma_std = float(np.std(gray)) if gray.size else 0.0
                     fade_window.append((prev_timestamp, float(timestamp), prev_frame, frame))
@@ -397,7 +397,7 @@ class FastMeasurementEngine:
                         motion_window_start = min(motion_window_start + motion_window_seconds, duration_seconds)
                         motion_window_frames = []
                 prev_pair = (float(timestamp), frame)
-                prev_gray = gray if prev_pair is not None else None
+                prev_gray = gray
                 frame_index += 1
                 current = next(frames_iter, None)
             if motion_window_frames and motion_window_frames[0][0] < duration_seconds:

@@ -41,8 +41,10 @@ class MeasurementStage(Stage):
         if not isinstance(ingest, IngestResult):
             raise MeasurementError("MeasurementStage requires a completed ingest result in context['ingest'].")
         video_path = str(ingest.path)
-        engine = self.engine or FastMeasurementEngine()
-        measurements = engine.measure(video_path, context=context)
+        engine = self.engine
+        runner = DeterministicMeasurementRunner(artifacts_dir=str(context.get("artifacts_dir") or ""), engine=engine)
+        measurements = runner.measure(video_path, context=context)
         context["measurements"] = MeasurementResult(measurements=list(measurements))
-        context["measurement_timings"] = dict(getattr(engine, "last_timings", {}) or {})
+        if engine is not None:
+            context["measurement_timings"] = dict(getattr(engine, "last_timings", {}) or {})
         return context
