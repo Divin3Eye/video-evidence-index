@@ -11,6 +11,14 @@
   facts. It must abstain or mark results low confidence when evidence is missing.
 - **Every fact is timestamp-grounded.** Persist source start/end timestamps (frame
   or audio) alongside each fact and confidence. Un-grounded facts are rejected.
+- **Measurement layer is the foundational truth.** Deterministic, non-AI
+  measurements (shots/cuts, motion, appearance, saliency, audio, metadata, keyframes)
+  are computed with exact algorithms and carry confidence exactly 1.0
+  (`deterministic/exact`). AI interpretations are secondary and must reference
+  measurement IDs; they must never override or contradict measurements.
+- **AI is not foundational.** Interpretations (transcript, visual descriptions,
+  summaries, entities, narrative, style) sit above the measurement layer and cannot
+  become facts on their own.
 - **Gemini is NOT available.** The multimodal provider must be swappable; never
   hard-code Gemini into pipeline or provider code.
 - **Default vision model:** `opencode/nemotron-3.5-super-vl-free` (free, accepts images).
@@ -36,4 +44,7 @@
 
 ## Current status
 
+- Schema 2.0.0: deterministic measurement layer plus AI interpretation layer are
+  defined; measurement algorithms and AI interpretation execution are pending (module
+  stubs with interfaces only).
 - Skeleton only. Pipeline stages are stubs; no full pipeline implemented yet.

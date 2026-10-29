@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -25,6 +25,17 @@ class Confidence(BaseModel):
 
     score: float = Field(ge=0.0, le=1.0)
     rationale: str | None = None
+
+
+class DeterministicProvenance(BaseModel):
+    """Provenance for a deterministic, non-AI measurement algorithm."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["deterministic"]
+    algorithm: str
+    version: str
+    params: dict[str, Any]
 
 
 class WordTiming(BaseModel):
@@ -83,6 +94,66 @@ class StyleFingerprint(BaseModel):
     camera_movement: list[str] = Field(default_factory=list)
 
 
+MeasurementType = Literal[
+    "shots",
+    "motion",
+    "appearance",
+    "saliency",
+    "audio",
+    "metadata",
+    "keyframe",
+]
+"""Deterministic measurement kinds produced by the foundational measurement layer."""
+
+
+class Measurement(BaseModel):
+    """A deterministic, non-AI measurement with exact source timestamps."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    measurement_id: str
+    video_id: str
+    type: MeasurementType
+    start: float = Field(ge=0.0)
+    end: float = Field(ge=0.0)
+    value: dict[str, Any] = Field(default_factory=dict)
+    scene_id: str | None = None
+    shot_id: str | None = None
+    moment_id: str | None = None
+    confidence: Confidence
+    provenance: DeterministicProvenance
+    exact: bool = True
+
+
+InterpretationType = Literal[
+    "transcript",
+    "visual",
+    "summary",
+    "entity",
+    "narrative",
+    "style",
+    "other",
+]
+"""AI interpretation kinds grounded on deterministic measurements."""
+
+
+class Interpretation(BaseModel):
+    """An AI/semantic interpretation grounded on one or more deterministic measurements."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    interpretation_id: str
+    video_id: str
+    type: InterpretationType
+    moment_id: str | None = None
+    measurement_ids: list[str] = Field(min_length=1)
+    content: dict[str, Any] = Field(default_factory=dict)
+    start: float | None = None
+    end: float | None = None
+    confidence: Confidence | None = None
+    provenance: Provenance | None = None
+
+
 class Moment(BaseModel):
     """A grounded evidence moment within a scene; must be timestamp-grounded."""
 
@@ -97,6 +168,8 @@ class Moment(BaseModel):
     visual: VisualDescription
     keyframes: list[str] = Field(min_length=1)
     embedding_ids: list[str] = Field(default_factory=list)
+    measurement_ids: list[str] = Field(default_factory=list)
+    interpretation_ids: list[str] = Field(default_factory=list)
     confidence: Confidence
     provenance: Provenance
 
@@ -120,7 +193,7 @@ class Scene(BaseModel):
 
 
 class Video(BaseModel):
-    """A registered source video and its derived scenes and moments."""
+    """A registered source video, its deterministic measurements, scenes and moments."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -131,6 +204,8 @@ class Video(BaseModel):
     confidence: Confidence
     provenance: Provenance
     scenes: list[Scene] = Field(default_factory=list)
+    measurements: list[Measurement]
+    interpretations: list[Interpretation] = Field(default_factory=list)
 
 
 class VideoIndex(BaseModel):
@@ -138,7 +213,7 @@ class VideoIndex(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: str = "1.0.0"
+    schema_version: Literal["2.0.0"] = "2.0.0"
     videos: list[Video] = Field(default_factory=list)
 
 

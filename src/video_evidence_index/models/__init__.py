@@ -2,8 +2,13 @@
 
 from video_evidence_index.models.base import (
     Confidence,
+    DeterministicProvenance,
     EvidenceFact,
     FrameAnalysis,
+    Interpretation,
+    InterpretationType,
+    Measurement,
+    MeasurementType,
     Moment,
     NarrativeBeat,
     Provenance,
@@ -21,8 +26,13 @@ from video_evidence_index.models.base import (
 
 __all__ = [
     "Confidence",
+    "DeterministicProvenance",
     "EvidenceFact",
     "FrameAnalysis",
+    "Interpretation",
+    "InterpretationType",
+    "Measurement",
+    "MeasurementType",
     "Moment",
     "NarrativeBeat",
     "Provenance",

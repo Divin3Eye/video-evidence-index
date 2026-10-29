@@ -5,10 +5,15 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from video_evidence_index.errors import IngestError
+
+DEFAULT_VIDEO_FPS = 25.0
 
 
 def _run_command(command: list[str], binary: bool = False) -> subprocess.CompletedProcess[Any]:
@@ -194,3 +199,93 @@ def extract_keyframe(video_path: str, timestamp_seconds: float) -> bytes:
             f"ffmpeg keyframe extraction failed at {timestamp_seconds}s for {video_path}: {completed.stderr.strip()}"
         )
     return bytes(completed.stdout)
+
+
+def _read_exact(stream: Any, size: int) -> bytes:
+    """Read exactly ``size`` bytes from a binary stream.
+
+    Args:
+        stream: Binary stream providing ``read``.
+        size: Number of bytes to read.
+
+    Returns:
+        The bytes read; short of the requested size at end of stream.
+    """
+    chunks: list[bytes] = []
+    remaining = size
+    while remaining > 0:
+        chunk = stream.read(min(remaining, 65536))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+def iter_video_frames(
+    video_path: str | Path,
+    width: int,
+    height: int,
+    fps: float,
+    frame_interval: int = 1,
+) -> Iterator[tuple[float, np.ndarray]]:
+    """Iterate decoded video frames as RGB numpy arrays via an ffmpeg rawvideo pipe.
+
+    Args:
+        video_path: Path to the source video to decode.
+        width: Frame width in pixels.
+        height: Frame height in pixels.
+        fps: Frame rate used to compute frame timestamps in seconds.
+        frame_interval: Yield only every ``frame_interval``-th frame.
+
+    Yields:
+        Tuples of ``(timestamp_seconds, frame)`` where ``frame`` is an
+        ``(height, width, 3)`` uint8 RGB array.
+
+    Raises:
+        IngestError: If ffmpeg fails to decode the video frames.
+    """
+    command = [
+        "ffmpeg",
+        "-v",
+        "error",
+        "-i",
+        str(video_path),
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgb24",
+        "pipe:1",
+    ]
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    frame_size = int(width) * int(height) * 3
+    index = 0
+    try:
+        while True:
+            data = _read_exact(process.stdout, frame_size)
+            if not data:
+                break
+            frame = np.frombuffer(data, dtype=np.uint8).reshape(height, width, 3).copy()
+            if index % max(1, int(frame_interval)) == 0:
+                yield (index / fps if fps > 0.0 else index * (1.0 / DEFAULT_VIDEO_FPS), frame)
+            index += 1
+    finally:
+        try:
+            process.stdout.close()
+        except Exception:
+            pass
+        process.terminate()
+        process.wait(timeout=10)
+
+
+def ffmpeg_filter_available(name: str) -> bool:
+    """Check whether a named ffmpeg audio filter is available.
+
+    Args:
+        name: Filter name to probe (e.g. ``ebur128``, ``loudnorm``).
+
+    Returns:
+        True when the filter is present in the installed ffmpeg build.
+    """
+    completed = _run_command(["ffmpeg", "-hide_banner", "-filters"])
+    return completed.returncode == 0 and name in (completed.stdout or "")

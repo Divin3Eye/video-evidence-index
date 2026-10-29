@@ -152,6 +152,8 @@ class FusionStage(Stage):
             confidence=Confidence(score=float(ingest.probe_confidence), rationale="Source probe completed successfully."),
             provenance=Provenance(model="ffmpeg", version=ingest.tool_version, stage="ingest"),
             scenes=scenes,
+            measurements=[],
+            interpretations=[],
         )
-        context["index"] = VideoIndex(schema_version="1.0.0", videos=[video])
+        context["index"] = VideoIndex(schema_version="2.0.0", videos=[video])
         return context

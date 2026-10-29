@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.0.0",
+  "schema_version": "2.0.0",
   "videos": [
     {
       "video_id": "vid_interview_001",
@@ -15,6 +15,221 @@
         "version": "7.1",
         "stage": "ingest"
       },
+      "measurements": [
+        {
+          "measurement_id": "meas_shots_001",
+          "video_id": "vid_interview_001",
+          "type": "shots",
+          "start": 0.0,
+          "end": 60.0,
+          "value": {
+            "cuts": [
+              {
+                "cut_id": "cut_001",
+                "start": 0.0,
+                "end": 12.5
+              }
+            ],
+            "fades_dissolves": []
+          },
+          "confidence": {
+            "score": 1.0,
+            "rationale": "deterministic/exact"
+          },
+          "provenance": {
+            "type": "deterministic",
+            "algorithm": "pyscenedetect",
+            "version": "0.6.1",
+            "params": {
+              "threshold": 40.0
+            }
+          },
+          "exact": true,
+          "scene_id": "scn_briefing_001"
+        },
+        {
+          "measurement_id": "meas_motion_001",
+          "video_id": "vid_interview_001",
+          "type": "motion",
+          "start": 60.0,
+          "end": 125.5,
+          "value": {
+            "motion_energy": 0.0,
+            "camera_movement": [
+              "static"
+            ]
+          },
+          "confidence": {
+            "score": 1.0,
+            "rationale": "deterministic/exact"
+          },
+          "provenance": {
+            "type": "deterministic",
+            "algorithm": "opencv_optical_flow",
+            "version": "4.9.0",
+            "params": {
+              "flow_algorithm": "dense"
+            }
+          },
+          "exact": true
+        },
+        {
+          "measurement_id": "meas_appearance_001",
+          "video_id": "vid_interview_001",
+          "type": "appearance",
+          "start": 0.0,
+          "end": 60.0,
+          "value": {
+            "brightness_mean": 0.1,
+            "contrast": 0.2,
+            "saturation_mean": 0.1,
+            "sharpness_laplacian_variance": 50.0,
+            "dominant_colors": [
+              "#1a1a2e"
+            ],
+            "black_frame": false,
+            "frozen_frame": false
+          },
+          "confidence": {
+            "score": 1.0,
+            "rationale": "deterministic/exact"
+          },
+          "provenance": {
+            "type": "deterministic",
+            "algorithm": "opencv_appearance",
+            "version": "4.9.0",
+            "params": {
+              "histogram_bins": 8
+            }
+          },
+          "exact": true
+        },
+        {
+          "measurement_id": "meas_saliency_001",
+          "video_id": "vid_interview_001",
+          "type": "saliency",
+          "start": 60.0,
+          "end": 125.5,
+          "value": {
+            "saliency": 0.0,
+            "standout_regions": []
+          },
+          "confidence": {
+            "score": 1.0,
+            "rationale": "deterministic/exact"
+          },
+          "provenance": {
+            "type": "deterministic",
+            "algorithm": "opencv_saliency",
+            "version": "4.9.0",
+            "params": {
+              "method": "spectral_residual"
+            }
+          },
+          "exact": true
+        },
+        {
+          "measurement_id": "meas_audio_001",
+          "video_id": "vid_interview_001",
+          "type": "audio",
+          "start": 12.5,
+          "end": 38.25,
+          "value": {
+            "loudness_rms": -23.0,
+            "silence_segments": [],
+            "onset_count": 0
+          },
+          "confidence": {
+            "score": 1.0,
+            "rationale": "deterministic/exact"
+          },
+          "provenance": {
+            "type": "deterministic",
+            "algorithm": "librosa",
+            "version": "0.10.2",
+            "params": {
+              "task": "onset"
+            }
+          },
+          "exact": true
+        },
+        {
+          "measurement_id": "meas_metadata_001",
+          "video_id": "vid_interview_001",
+          "type": "metadata",
+          "start": 0.0,
+          "end": 125.5,
+          "value": {
+            "codec": "h264",
+            "width": 640,
+            "height": 360,
+            "fps": 24.0,
+            "audio_codec": "aac"
+          },
+          "confidence": {
+            "score": 1.0,
+            "rationale": "deterministic/exact"
+          },
+          "provenance": {
+            "type": "deterministic",
+            "algorithm": "ffprobe",
+            "version": "7.1",
+            "params": {
+              "detail": "stream"
+            }
+          },
+          "exact": true
+        },
+        {
+          "measurement_id": "meas_keyframe_001",
+          "video_id": "vid_interview_001",
+          "type": "keyframe",
+          "start": 12.5,
+          "end": 12.5,
+          "value": {
+            "ref": "keyframes/vid_interview_001/scn_briefing_001/mnt_schedule_001/0012.jpg",
+            "shot_id": "scn_briefing_001"
+          },
+          "confidence": {
+            "score": 1.0,
+            "rationale": "deterministic/exact"
+          },
+          "provenance": {
+            "type": "deterministic",
+            "algorithm": "ffmpeg",
+            "version": "7.1",
+            "params": {
+              "timestamp_seconds": 12.5
+            }
+          },
+          "exact": true,
+          "moment_id": "mnt_schedule_001"
+        }
+      ],
+      "interpretations": [
+        {
+          "interpretation_id": "interp_transcript_001",
+          "video_id": "vid_interview_001",
+          "type": "transcript",
+          "moment_id": "mnt_schedule_001",
+          "measurement_ids": [
+            "meas_audio_001"
+          ],
+          "content": {
+            "transcript": "We need to review the shipment schedule before the freeze.",
+            "speaker": "SPEAKER_00"
+          },
+          "confidence": {
+            "score": 0.9,
+            "rationale": "Fixture placeholder; AI interpretation grounded on deterministic measurements only."
+          },
+          "provenance": {
+            "model": "opencode/nemotron-3.5-super-vl-free",
+            "version": "2026.09",
+            "stage": "interpretation"
+          }
+        }
+      ],
       "scenes": [
         {
           "scene_id": "scn_briefing_001",
@@ -132,6 +347,13 @@
               ],
               "embedding_ids": [
                 "emb_20261029_0001"
+              ],
+              "measurement_ids": [
+                "meas_shots_001",
+                "meas_audio_001"
+              ],
+              "interpretation_ids": [
+                "interp_transcript_001"
               ],
               "confidence": {
                 "score": 0.35,

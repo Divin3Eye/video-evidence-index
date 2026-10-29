@@ -15,6 +15,10 @@ class FeatureError(PipelineError):
     """Raised when feature extraction fails."""
 
 
+class MeasurementError(PipelineError):
+    """Raised when the deterministic measurement layer fails."""
+
+
 class FusionError(PipelineError):
     """Raised when evidence fusion fails."""
 

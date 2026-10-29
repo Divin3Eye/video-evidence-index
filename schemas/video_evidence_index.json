@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://video-evidence-index.dev/schemas/video_evidence_index.schema.json",
   "title": "Video Evidence Index",
-  "description": "Strict, versioned schema for the timestamp-grounded video evidence index. A video document contains detected scenes (shots) which in turn contain grounded evidence moments. Every moment must carry source timestamps, an ASR transcript segment with speaker, a multimodal visual description, keyframe or embedding references, a confidence score, and model provenance. Facts must never be invented: ungrounded or low-confidence content is abstained.",
+  "description": "Strict, versioned schema for the timestamp-grounded video evidence index, version 2.0.0. A video document contains deterministic measurements (the foundational, non-AI truth layer) which in turn contain derived scenes (shots) that contain grounded evidence moments, plus optional AI interpretations. Every moment must carry source timestamps, an ASR transcript segment with speaker, a multimodal visual description, keyframe or embedding references, a confidence score, and model provenance. Deterministic measurements carry exact source timestamps and confidence 1.0 with rationale 'deterministic/exact'. AI interpretations are a secondary layer that must reference grounded measurement IDs and must not contradict them. Facts must never be invented: ungrounded or low-confidence content is abstained.",
   "type": "object",
   "required": [
     "schema_version",
@@ -12,7 +12,7 @@
   "properties": {
     "schema_version": {
       "type": "string",
-      "const": "1.0.0",
+      "const": "2.0.0",
       "description": "Version of this schema. Bump on breaking changes; non-breaking additions should bump the minor version."
     },
     "videos": {
@@ -50,6 +50,35 @@
         }
       }
     },
+    "DeterministicProvenance": {
+      "type": "object",
+      "description": "Provenance for a deterministic, non-AI measurement algorithm. Deterministic measurements are foundational truth and must not be produced by probabilistic or AI models.",
+      "required": [
+        "type",
+        "algorithm",
+        "version",
+        "params"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "deterministic"
+        },
+        "algorithm": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
     "Confidence": {
       "type": "object",
       "description": "Confidence score for a piece of evidence; must be between 0 and 1.",
@@ -65,6 +94,161 @@
         },
         "rationale": {
           "type": "string"
+        }
+      }
+    },
+    "Measurement": {
+      "type": "object",
+      "description": "A deterministic, non-AI measurement with exact source timestamps. Measurements form the foundational truth layer of the index; AI interpretations must reference and never override or contradict them.",
+      "required": [
+        "measurement_id",
+        "video_id",
+        "type",
+        "start",
+        "end",
+        "confidence",
+        "provenance"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "measurement_id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "video_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "shots",
+            "motion",
+            "appearance",
+            "saliency",
+            "audio",
+            "metadata",
+            "keyframe"
+          ]
+        },
+        "start": {
+          "type": "number",
+          "minimum": 0
+        },
+        "end": {
+          "type": "number",
+          "minimum": 0
+        },
+        "value": {
+          "type": "object",
+          "description": "Type-specific deterministic payload (cut boundaries, motion energy, appearance histograms, saliency regions, loudness/onsets, container metadata, keyframe refs).",
+          "additionalProperties": true
+        },
+        "scene_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "shot_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "moment_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "confidence": {
+          "type": "object",
+          "description": "Deterministic measurements are exact: the confidence score is exactly 1.0 and the rationale is 'deterministic/exact'.",
+          "required": [
+            "score",
+            "rationale"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "score": {
+              "type": "number",
+              "const": 1.0
+            },
+            "rationale": {
+              "type": "string",
+              "const": "deterministic/exact"
+            }
+          }
+        },
+        "provenance": {
+          "$ref": "#/$defs/DeterministicProvenance"
+        },
+        "exact": {
+          "type": "boolean",
+          "description": "Exactness flag for deterministic measurements; deterministic measurements use confidence score 1.0 with rationale 'deterministic/exact'."
+        }
+      }
+    },
+    "Interpretation": {
+      "type": "object",
+      "description": "AI/semantic interpretation layer grounded on one or more deterministic measurement IDs. Interpretations are secondary to the foundational measurement layer and must not contradict the referenced measurements.",
+      "required": [
+        "interpretation_id",
+        "video_id",
+        "type",
+        "measurement_ids",
+        "content"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "interpretation_id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "video_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "transcript",
+            "visual",
+            "summary",
+            "entity",
+            "narrative",
+            "style",
+            "other"
+          ]
+        },
+        "moment_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "measurement_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "description": "Deterministic measurement IDs this interpretation is grounded on; interpretations MUST NOT contradict referenced measurements."
+        },
+        "content": {
+          "type": "object",
+          "description": "AI semantic content (transcript text, visual description, summary, entities, narrative, style).",
+          "additionalProperties": true
+        },
+        "start": {
+          "type": "number",
+          "minimum": 0
+        },
+        "end": {
+          "type": "number",
+          "minimum": 0
+        },
+        "confidence": {
+          "$ref": "#/$defs/Confidence"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
         }
       }
     },
@@ -168,7 +352,8 @@
         "on_screen_text": {
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           }
         }
       }
@@ -222,7 +407,7 @@
     },
     "Moment": {
       "type": "object",
-      "description": "A grounded evidence moment within a scene. Must be timestamp-grounded; ungrounded facts are rejected.",
+      "description": "A grounded evidence moment within a scene. Must be timestamp-grounded; ungrounded facts are rejected. Moments may link to deterministic measurements and AI interpretations; deterministic measurements are authoritative.",
       "required": [
         "moment_id",
         "video_id",
@@ -278,6 +463,22 @@
             "type": "string",
             "minLength": 1
           }
+        },
+        "measurement_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Deterministic measurement IDs this moment is grounded on; deterministic measurements are authoritative."
+        },
+        "interpretation_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "AI interpretation IDs linked to this moment; AI content must not contradict deterministic measurements."
         },
         "confidence": {
           "$ref": "#/$defs/Confidence"
@@ -354,13 +555,14 @@
     },
     "Video": {
       "type": "object",
-      "description": "A registered source video and its derived scenes and moments.",
+      "description": "A registered source video, its deterministic measurements, derived scenes and moments, and optional AI interpretations.",
       "required": [
         "video_id",
         "uri",
         "scenes",
         "confidence",
-        "provenance"
+        "provenance",
+        "measurements"
       ],
       "additionalProperties": false,
       "properties": {
@@ -393,6 +595,20 @@
           "items": {
             "$ref": "#/$defs/Scene"
           }
+        },
+        "measurements": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Measurement"
+          },
+          "description": "Deterministic, non-AI measurements with exact timestamps. Foundational truth layer; AI interpretations must never override or contradict these measurements."
+        },
+        "interpretations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Interpretation"
+          },
+          "description": "AI/semantic interpretations grounded on deterministic measurement IDs; secondary layer that must not contradict referenced measurements."
         }
       }
     }

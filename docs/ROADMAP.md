@@ -71,3 +71,19 @@ emits no invented evidence.
   ASR transcripts, diarization labels, vision descriptions, embeddings and vector
   search. No visual or transcript facts are invented; unavailable stages yield empty
   lists or low-confidence abstentions.
+
+## Increment 10 — Measurement layer and interpretation layer (schema/interfaces)
+
+- Schema bumped to `2.0.0` with a per-video deterministic `measurements` section
+  (exact timestamps, confidence 1.0 with rationale `deterministic/exact`, deterministic
+  provenance) and a separate AI `interpretations` layer that references
+  `measurement_ids` and must not contradict referenced measurements.
+- Measurement types: shots/cuts, motion, appearance, saliency, audio, container/stream
+  metadata, keyframes.
+- Moments may link to both measurements and interpretations via
+  `measurement_ids` / `interpretation_ids`.
+- Added empty measurement module stubs (`src/video_evidence_index/measurements/`) with
+  interfaces for cuts, motion, appearance, saliency, audio, metadata, keyframes and the
+  measurement runner; no algorithm bodies yet.
+- Next increments: implement deterministic measurement algorithms and the AI
+  interpretation execution above the measurement layer.
