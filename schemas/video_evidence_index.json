@@ -1,0 +1,400 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://video-evidence-index.dev/schemas/video_evidence_index.schema.json",
+  "title": "Video Evidence Index",
+  "description": "Strict, versioned schema for the timestamp-grounded video evidence index. A video document contains detected scenes (shots) which in turn contain grounded evidence moments. Every moment must carry source timestamps, an ASR transcript segment with speaker, a multimodal visual description, keyframe or embedding references, a confidence score, and model provenance. Facts must never be invented: ungrounded or low-confidence content is abstained.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "videos"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0.0",
+      "description": "Version of this schema. Bump on breaking changes; non-breaking additions should bump the minor version."
+    },
+    "videos": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Video"
+      }
+    }
+  },
+  "$defs": {
+    "Provenance": {
+      "type": "object",
+      "description": "Model or tooling provenance for a piece of evidence.",
+      "required": [
+        "model",
+        "version"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "provider": {
+          "type": "string",
+          "minLength": 1
+        },
+        "stage": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "Confidence": {
+      "type": "object",
+      "description": "Confidence score for a piece of evidence; must be between 0 and 1.",
+      "required": [
+        "score"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "score": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "rationale": {
+          "type": "string"
+        }
+      }
+    },
+    "TranscriptSegment": {
+      "type": "object",
+      "description": "ASR transcript segment aligned to source media, optionally with word-level timings.",
+      "required": [
+        "start",
+        "end",
+        "speaker",
+        "text"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "start": {
+          "type": "number",
+          "minimum": 0
+        },
+        "end": {
+          "type": "number",
+          "minimum": 0
+        },
+        "speaker": {
+          "type": "string",
+          "minLength": 1
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "words": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "word",
+              "start",
+              "end"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "word": {
+                "type": "string",
+                "minLength": 1
+              },
+              "start": {
+                "type": "number",
+                "minimum": 0
+              },
+              "end": {
+                "type": "number",
+                "minimum": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    "VisualDescription": {
+      "type": "object",
+      "description": "Multimodal visual description of a moment: actions, people, objects, camera work, and on-screen text.",
+      "required": [
+        "description",
+        "actions",
+        "people",
+        "objects",
+        "camera",
+        "on_screen_text"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": "string",
+          "minLength": 1
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "people": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "objects": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "camera": {
+          "type": "string",
+          "minLength": 1
+        },
+        "on_screen_text": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "NarrativeBeat": {
+      "type": "object",
+      "description": "A higher-level narrative beat within a scene.",
+      "required": [
+        "description"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": "string",
+          "minLength": 1
+        },
+        "start": {
+          "type": "number",
+          "minimum": 0
+        },
+        "end": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "StyleFingerprint": {
+      "type": "object",
+      "description": "Higher-level style fingerprint of a scene.",
+      "additionalProperties": false,
+      "properties": {
+        "genre": {
+          "type": "string"
+        },
+        "mood": {
+          "type": "string"
+        },
+        "color_palette": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "camera_movement": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "Moment": {
+      "type": "object",
+      "description": "A grounded evidence moment within a scene. Must be timestamp-grounded; ungrounded facts are rejected.",
+      "required": [
+        "moment_id",
+        "video_id",
+        "scene_id",
+        "start",
+        "end",
+        "transcript",
+        "visual",
+        "keyframes",
+        "confidence",
+        "provenance"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "moment_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "video_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scene_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "start": {
+          "type": "number",
+          "minimum": 0
+        },
+        "end": {
+          "type": "number",
+          "minimum": 0
+        },
+        "transcript": {
+          "$ref": "#/$defs/TranscriptSegment"
+        },
+        "visual": {
+          "$ref": "#/$defs/VisualDescription"
+        },
+        "keyframes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "description": "Keyframe references into the source media (frame-accurate refs)."
+        },
+        "embedding_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "confidence": {
+          "$ref": "#/$defs/Confidence"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        }
+      }
+    },
+    "Scene": {
+      "type": "object",
+      "description": "A detected scene (shot) within a video and its derived higher-level content plus moments.",
+      "required": [
+        "scene_id",
+        "video_id",
+        "start",
+        "end",
+        "summary",
+        "moments",
+        "confidence",
+        "provenance"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "scene_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "video_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "start": {
+          "type": "number",
+          "minimum": 0
+        },
+        "end": {
+          "type": "number",
+          "minimum": 0
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "entities": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "narrative_beats": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NarrativeBeat"
+          }
+        },
+        "style_fingerprint": {
+          "$ref": "#/$defs/StyleFingerprint"
+        },
+        "moments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Moment"
+          }
+        },
+        "confidence": {
+          "$ref": "#/$defs/Confidence"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        }
+      }
+    },
+    "Video": {
+      "type": "object",
+      "description": "A registered source video and its derived scenes and moments.",
+      "required": [
+        "video_id",
+        "uri",
+        "scenes",
+        "confidence",
+        "provenance"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "video_id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "uri": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "Lowercase hex SHA-256 of the normalized source file."
+        },
+        "duration_seconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "confidence": {
+          "$ref": "#/$defs/Confidence"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        },
+        "scenes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Scene"
+          }
+        }
+      }
+    }
+  }
+}

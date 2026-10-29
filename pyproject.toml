@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "video_evidence_index"
+version = "0.1.0"
+description = "Timestamp-grounded video evidence indexing pipeline"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic>=2.8,<3",
+    "numpy>=1.26,<3",
+    "pillow>=10.4,<12",
+    "jsonschema>=4.23,<5",
+]
+
+[project.optional-dependencies]
+vision = [
+    "opencv-python-headless>=4.9,<5",
+]
+scenemodel = [
+    "pyscenedetect>=0.6.1,<1",
+]
+asr = [
+    "faster-whisper>=1.0.0,<2",
+]
+vector = [
+    "qdrant-client>=1.9.0,<2",
+]
+dev = [
+    "pytest>=8.0,<9",
+    "pytest-asyncio>=0.23,<1",
+    "ruff>=0.4.0,<1",
+    "mypy>=1.10.0,<2",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+asyncio_default_fixture_loop_scope = "function"

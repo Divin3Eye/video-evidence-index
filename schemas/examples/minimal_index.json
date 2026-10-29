@@ -1,0 +1,160 @@
+{
+  "schema_version": "1.0.0",
+  "videos": [
+    {
+      "video_id": "vid_interview_001",
+      "uri": "s3://evidence/interview_001.mp4",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "duration_seconds": 125.5,
+      "confidence": {
+        "score": 0.95,
+        "rationale": "Source probe completed successfully; fixture placeholder values."
+      },
+      "provenance": {
+        "model": "ffmpeg",
+        "version": "7.1",
+        "stage": "ingest"
+      },
+      "scenes": [
+        {
+          "scene_id": "scn_briefing_001",
+          "video_id": "vid_interview_001",
+          "start": 0.0,
+          "end": 60.0,
+          "summary": "Opening briefing where the team discusses the incident.",
+          "entities": [
+            "Person:Alex"
+          ],
+          "narrative_beats": [
+            {
+              "description": "Incident context is introduced.",
+              "start": 5.0,
+              "end": 12.0
+            }
+          ],
+          "style_fingerprint": {
+            "genre": "interview",
+            "mood": "serious",
+            "color_palette": [
+              "#1a1a2e"
+            ],
+            "camera_movement": [
+              "static"
+            ]
+          },
+          "moments": [
+            {
+              "moment_id": "mnt_schedule_001",
+              "video_id": "vid_interview_001",
+              "scene_id": "scn_briefing_001",
+              "start": 12.5,
+              "end": 38.25,
+              "transcript": {
+                "start": 12.5,
+                "end": 38.25,
+                "speaker": "SPEAKER_00",
+                "text": "We need to review the shipment schedule before the freeze.",
+                "words": [
+                  {
+                    "word": "We",
+                    "start": 12.5,
+                    "end": 14.2
+                  },
+                  {
+                    "word": "need",
+                    "start": 14.2,
+                    "end": 16.8
+                  },
+                  {
+                    "word": "to",
+                    "start": 16.8,
+                    "end": 18.1
+                  },
+                  {
+                    "word": "review",
+                    "start": 18.1,
+                    "end": 20.9
+                  },
+                  {
+                    "word": "the",
+                    "start": 20.9,
+                    "end": 22.4
+                  },
+                  {
+                    "word": "shipment",
+                    "start": 22.4,
+                    "end": 27.3
+                  },
+                  {
+                    "word": "schedule",
+                    "start": 27.3,
+                    "end": 30.7
+                  },
+                  {
+                    "word": "before",
+                    "start": 30.7,
+                    "end": 33.2
+                  },
+                  {
+                    "word": "the",
+                    "start": 33.2,
+                    "end": 34.0
+                  },
+                  {
+                    "word": "freeze",
+                    "start": 34.0,
+                    "end": 36.8
+                  }
+                ]
+              },
+              "visual": {
+                "description": "Analyst reviews shipment documents on screen.",
+                "actions": [
+                  "reading document",
+                  "pointing at chart"
+                ],
+                "people": [
+                  "Analyst",
+                  "Coordinator"
+                ],
+                "objects": [
+                  "document",
+                  "chart",
+                  "monitor"
+                ],
+                "camera": "static",
+                "on_screen_text": [
+                  "SHIPMENT SCHEDULE"
+                ]
+              },
+              "keyframes": [
+                "keyframes/vid_interview_001/scn_briefing_001/mnt_schedule_001/0012.jpg"
+              ],
+              "embedding_ids": [
+                "emb_20261029_0001"
+              ],
+              "confidence": {
+                "score": 0.35,
+                "rationale": "Fixture placeholder; pipeline must abstain until real model output confirms."
+              },
+              "provenance": {
+                "model": "opencode/nemotron-3.5-super-vl-free",
+                "version": "2026.09",
+                "stage": "visual"
+              }
+            }
+          ],
+          "confidence": {
+            "score": 0.9,
+            "rationale": "Fixture placeholder; scene detection completed."
+          },
+          "provenance": {
+            "model": "pyscenedetect",
+            "version": "0.6.1",
+            "stage": "scene_detection"
+          }
+        }
+      ]
+    }
+  ]
+}

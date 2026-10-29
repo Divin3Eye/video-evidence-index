@@ -1,0 +1,73 @@
+# Roadmap
+
+Next increments for the Video Evidence Index.
+
+## Increment 1 — Provider implementations and configuration
+
+- Implement vision provider adapters behind the swappable provider interface.
+- Implement `faster-whisper` ASR and pyannote / free-alternative diarization adapters.
+- Add provider selection and factory configuration.
+
+## Increment 2 — Ingest stage
+
+- FFmpeg-based source validation and probing.
+- Hashing and source asset registration.
+
+## Increment 3 — Feature extraction
+
+- Frame sampling via PySceneDetect.
+- Embedding generation and frame-level storage.
+
+## Increment 4 — Fusion
+
+- Temporal fusion of frame-level and audio evidence into candidate facts.
+
+## Increment 5 — Validation
+
+- Confidence thresholds and abstain rules for ungrounded facts.
+
+## Increment 6 — Store
+
+- Vector store (Qdrant / Weaviate / pgvector) and metadata persistence adapters.
+
+## Increment 7 — Query tools and agent interface.
+
+## Increment 8 — Queue orchestration and API layer.
+
+## Increment 9 — End-to-end skeleton (implemented)
+
+The minimal end-to-end skeleton now runs a full pipeline over a source video and
+emits no invented evidence.
+
+**Implemented:**
+
+- Real ingest stage via FFmpeg/ffprobe: validates the input file, extracts duration,
+  width, height, fps, codec, audio presence, SHA-256 hash and optional audio WAV;
+  fails clearly on bad input.
+- Scene detection: PySceneDetect when installed, otherwise a deterministic fallback
+  that splits the source into fixed-length scenes (5s) documented as fallback.
+- ASR stage: `faster-whisper` when installed; empty transcript with stub provenance
+  when unavailable (no speech is fabricated).
+- Diarization stage: `pyannote` when installed; empty speaker list when unavailable.
+- Vision stage: swappable providers (`opencode` default, `Qwen2.5-VL` fallback); local
+  offline runs use the `StubVisionProvider` which returns low-confidence abstentions
+  ("visual analysis unavailable") with stub provenance.
+- Fusion stage: builds the hierarchical index (`schema_version`, video metadata,
+  scenes, moments) from available features only.
+- Validation stage: validates the produced index against
+  `schemas/video_evidence_index.json` via `jsonschema`; the index is marked
+  `ready` only when valid, otherwise `invalid` / `not_ready`.
+- Storage stage: writes the validated index to `indexes/<video_id>.json` via the local
+  filesystem index store; vector store remains stubbed.
+- CLI entrypoint: `python -m video_evidence_index.cli process <video_path> --out <dir>`.
+- Tests: schema example validity, ingest on a generated video, end-to-end pipeline
+  producing a schema-valid index.
+
+**Real vs stubbed in this increment:**
+
+- Real: FFmpeg/ffprobe ingest, deterministic fallback scene segmentation, pipeline
+  orchestration, strict schema validation, local JSON storage, CLI.
+- Stubbed / low-confidence abstentions: scene content summaries and moments,
+  ASR transcripts, diarization labels, vision descriptions, embeddings and vector
+  search. No visual or transcript facts are invented; unavailable stages yield empty
+  lists or low-confidence abstentions.

@@ -1,0 +1,53 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# Model weights and checkpoints (root-level download dirs only; never src/**/models/)
+*.pt
+*.pth
+*.bin
+*.safetensors
+/models/
+/weights/
+/checkpoints/
+
+# Video / media artifacts
+*.mp4
+*.mov
+*.avi
+*.webm
+*.mkv
+*.m4v
+data/
+media/
+
+# Test / tooling caches
+.pytest_cache/
+.coverage
+htmlcov/
+.ruff_cache/
+.mypy_cache/
+
+# IDE
+.idea/
+.vscode/
+.cursor/
+
+# OS
+.DS_Store
+
+# Pipeline outputs
+indexes/
+*.json.tmp
