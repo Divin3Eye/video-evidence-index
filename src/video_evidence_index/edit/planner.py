@@ -9,6 +9,7 @@ from the supplied index.
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import subprocess
@@ -32,6 +33,10 @@ DEFAULT_PLANNER_MODEL = "opencode/deepseek-v4.1-flash-free"
 PLAN_TIMEOUT_SECONDS = 600.0
 VISION_HINT_TIMEOUT_SECONDS = 300.0
 MUSIC_MIN_START_SECONDS = 15.0
+MUSIC_ANALYSIS_START_BPM = 140.0
+MUSIC_HALF_DOUBLE_MIN_RATIO = 1.8
+MUSIC_HALF_DOUBLE_MAX_RATIO = 2.2
+MUSIC_BEAT_ALIGNMENT_TOLERANCE_SECONDS = 0.12
 UNDERSTANDING_EXCERPT_CHARS = 4000
 MAX_CUTS = 80
 MAX_MOTION_WINDOWS = 10
@@ -39,6 +44,7 @@ MAX_SHOT_RANGES = 60
 MAX_IMPACT_EVENTS = 20
 MAX_SCHEMA_CHARS = 12000
 PLAN_SCHEMA_VERSION = "0.1.0"
+MAX_SPEED_ON_IMPACT = 1.3
 
 _VIDEO_FIELD_TOKENS = ("video",)
 _MUSIC_FIELD_TOKENS = ("music", "soundtrack", "audio")
@@ -362,7 +368,16 @@ def _coerce_beat_values(payload: Any) -> list[float]:
     """
     raw_items: Any = payload
     if isinstance(payload, Mapping):
-        for key in ("beats", "beat_times", "times", "onsets"):
+        for key in (
+            "beat_times",
+            "beats_in_window_abs",
+            "beats_absolute",
+            "beats",
+            "times",
+            "onsets",
+            "beats_relative",
+            "beats_relative_dense",
+        ):
             if key in payload:
                 raw_items = payload[key]
                 break
@@ -417,29 +432,227 @@ def _infer_tempo(beats: Sequence[float]) -> float:
     return round(60.0 / float(np.median(intervals)), 3)
 
 
-def select_music_window(
+def _beat_alignment_score(
+    onset_times: Sequence[float],
+    beat_times: Sequence[float],
+    tolerance: float = MUSIC_BEAT_ALIGNMENT_TOLERANCE_SECONDS,
+) -> float:
+    """Score how well a beat grid aligns with detected onsets.
+
+    The score is the F1 of two match rates: beats that have a nearby onset and onsets
+    that have a nearby beat. This rewards dense grids that explain more of the music's
+    transient structure without ignoring precision.
+
+    Args:
+        onset_times: Detected onset timestamps in seconds.
+        beat_times: Candidate beat timestamps in seconds.
+        tolerance: Maximum distance in seconds for a beat/onset match.
+
+    Returns:
+        An F1 alignment score in the ``0..1`` range.
+    """
+    onsets = np.asarray(onset_times, dtype=np.float64)
+    beats = np.asarray(beat_times, dtype=np.float64)
+    if onsets.size == 0 or beats.size == 0:
+        return 0.0
+    distances = np.abs(onsets[:, None] - beats[None, :])
+    beat_hit_rate = float(np.mean(np.min(distances, axis=0) <= tolerance))
+    onset_hit_rate = float(np.mean(np.min(distances, axis=1) <= tolerance))
+    total = beat_hit_rate + onset_hit_rate
+    if total <= 0.0:
+        return 0.0
+    return 2.0 * beat_hit_rate * onset_hit_rate / total
+
+
+def _tempo_candidates(
+    samples: np.ndarray,
+    sample_rate: float,
+    onset_times: Sequence[float],
+) -> list[dict[str, Any]]:
+    """Estimate tempo grids with the default and ``start_bpm=140`` priors.
+
+    Args:
+        samples: Mono audio samples.
+        sample_rate: Sample rate in Hz.
+        onset_times: Detected onset timestamps used for grid alignment scoring.
+
+    Returns:
+        Candidate dictionaries with ``tempo_bpm``, ``beats``, ``alignment_score`` and
+        ``start_bpm``.
+    """
+    candidates: list[dict[str, Any]] = []
+    seen: set[tuple[float, int]] = set()
+    for start_bpm in (None, MUSIC_ANALYSIS_START_BPM):
+        try:
+            kwargs: dict[str, Any] = {} if start_bpm is None else {"start_bpm": start_bpm}
+            tempo_value, beat_frames = librosa.beat.beat_track(
+                y=samples,
+                sr=float(sample_rate),
+                **kwargs,
+            )
+            beat_values = np.asarray(
+                librosa.frames_to_time(
+                    np.asarray(beat_frames).reshape(-1),
+                    sr=float(sample_rate),
+                ),
+                dtype=np.float64,
+            )
+            tempo_array = np.asarray(tempo_value).reshape(-1)
+            tempo = round(float(tempo_array[0]), 3) if tempo_array.size else 0.0
+        except (ValueError, FloatingPointError):
+            continue
+        if tempo <= 0.0 or beat_values.size == 0:
+            continue
+        key = (tempo, int(beat_values.size))
+        if key in seen:
+            continue
+        seen.add(key)
+        beat_list = [round(float(value), 6) for value in beat_values]
+        candidates.append(
+            {
+                "tempo_bpm": tempo,
+                "beats": beat_list,
+                "alignment_score": round(
+                    _beat_alignment_score(onset_times, beat_list),
+                    6,
+                ),
+                "start_bpm": start_bpm,
+            }
+        )
+    return candidates
+
+
+def _is_half_double_pair(first: float, second: float) -> bool:
+    """Return whether two tempi are approximately a factor-of-two apart.
+
+    Args:
+        first: First tempo in BPM.
+        second: Second tempo in BPM.
+
+    Returns:
+        ``True`` when the ratio is inside the half/double tolerance band.
+    """
+    if first <= 0.0 or second <= 0.0:
+        return False
+    ratio = max(first, second) / min(first, second)
+    return MUSIC_HALF_DOUBLE_MIN_RATIO <= ratio <= MUSIC_HALF_DOUBLE_MAX_RATIO
+
+
+def _select_tempo_candidate(
+    candidates: Sequence[Mapping[str, Any]],
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Choose the best tempo grid, resolving half/double ambiguity by alignment.
+
+    Args:
+        candidates: Tempo candidates from audio analysis and/or a beats sidecar.
+
+    Returns:
+        The selected candidate and an alternate candidate when one exists.
+
+    Raises:
+        EditPlanError: If no usable candidate remains.
+    """
+    if not candidates:
+        raise EditPlanError("music analysis produced no usable tempo grid")
+    materialized = [dict(candidate) for candidate in candidates]
+    selected = materialized[0]
+    alternate: dict[str, Any] | None = materialized[1] if len(materialized) > 1 else None
+    ambiguous = any(
+        _is_half_double_pair(
+            float(materialized[first]["tempo_bpm"]),
+            float(materialized[second]["tempo_bpm"]),
+        )
+        for first in range(len(materialized))
+        for second in range(first + 1, len(materialized))
+    )
+    if ambiguous:
+        selected = max(
+            materialized,
+            key=lambda candidate: (
+                float(candidate.get("alignment_score") or 0.0),
+                float(candidate.get("tempo_bpm") or 0.0),
+            ),
+        )
+    else:
+        default_candidate = next(
+            (candidate for candidate in materialized if candidate.get("start_bpm") is None),
+            None,
+        )
+        sidecar_candidate = next(
+            (candidate for candidate in materialized if candidate.get("source") == "sidecar"),
+            None,
+        )
+        selected = default_candidate or sidecar_candidate or materialized[0]
+    alternate = next(
+        (candidate for candidate in materialized if candidate is not selected),
+        None,
+    )
+    return selected, alternate
+
+
+def _subdivision_beats(
+    relative_beats: Sequence[float],
+    duration: float,
+) -> list[float]:
+    """Build an eighth-note subdivision grid from quarter-note beats.
+
+    Args:
+        relative_beats: Window-relative quarter-note beat timestamps.
+        duration: Window duration in seconds.
+
+    Returns:
+        Sorted window-relative subdivision timestamps including midpoints.
+    """
+    subdivisions = {round(float(beat), 6) for beat in relative_beats}
+    ordered = sorted(subdivisions)
+    for first, second in itertools.pairwise(ordered):
+        midpoint = round((first + second) / 2.0, 6)
+        if midpoint <= duration + 1e-6:
+            subdivisions.add(midpoint)
+    return sorted(
+        beat for beat in subdivisions if -1e-6 <= beat <= float(duration) + 1e-6
+    )
+
+
+def select_music_window_details(
     beats: Sequence[float],
     energy_times: Sequence[float],
     energy_values: Sequence[float],
     total_duration: float,
     target_duration: float,
     min_start_seconds: float = MUSIC_MIN_START_SECONDS,
-) -> tuple[float, float]:
-    """Select the highest-energy beat-aligned window, preferring after ``min_start_seconds``.
+    onset_times: Sequence[float] | None = None,
+    onset_values: Sequence[float] | None = None,
+) -> dict[str, Any]:
+    """Select a beat-aligned drop/phrase window using rise and onset novelty.
+
+    The selection deliberately does not use maximum mean RMS alone. It scores each
+    candidate start by RMS rise into the window, onset novelty, transient strength at
+    the window entrance, and a small steady-energy term. Candidates after
+    ``min_start_seconds`` are preferred so the edit usually starts after the intro.
 
     Args:
         beats: Absolute beat timestamps in seconds.
-        energy_times: Music energy sample timestamps in seconds.
-        energy_values: Energy values aligned with ``energy_times``.
+        energy_times: Music RMS sample timestamps in seconds.
+        energy_values: RMS values aligned with ``energy_times``.
         total_duration: Music duration in seconds.
         target_duration: Requested edit duration in seconds.
         min_start_seconds: Preferred lower bound for the window start.
+        onset_times: Optional onset timestamps; defaults to RMS-positive changes.
+        onset_values: Optional onset strengths aligned with ``onset_times``.
 
     Returns:
-        The selected ``(start, end)`` window in seconds.
+        A window dictionary with ``start``, ``end``, ``reason``, ``drop_score`` and the
+        component metrics used for the decision.
     """
     if total_duration <= 0.0 or target_duration <= 0.0:
-        return 0.0, 0.0
+        return {
+            "start": 0.0,
+            "end": 0.0,
+            "duration_seconds": 0.0,
+            "reason": "no_duration",
+            "drop_score": 0.0,
+        }
     window_duration = min(float(target_duration), float(total_duration))
     latest_start = max(0.0, float(total_duration) - window_duration)
     tolerance = 1e-6
@@ -457,24 +670,157 @@ def select_music_window(
     evaluated = preferred or candidates
     times = np.asarray(energy_times, dtype=np.float64)
     values = np.asarray(energy_values, dtype=np.float64)
+    have_energy = times.size > 0 and values.size == times.size
 
-    def _score(start: float) -> tuple[float, float]:
+    if have_energy:
+        rms_scale = max(float(np.max(values)), 1e-9)
+    else:
+        rms_scale = 1.0
+    if onset_times is not None and onset_values is not None:
+        onset_time_array = np.asarray(onset_times, dtype=np.float64)
+        onset_value_array = np.asarray(onset_values, dtype=np.float64)
+    elif have_energy:
+        onset_time_array = times
+        onset_value_array = np.maximum(np.diff(values, prepend=values[0]), 0.0)
+    else:
+        onset_time_array = np.asarray([], dtype=np.float64)
+        onset_value_array = np.asarray([], dtype=np.float64)
+    onset_scale = (
+        max(float(np.percentile(onset_value_array, 95)), 1e-9)
+        if onset_value_array.size
+        else 1.0
+    )
+
+    def _score(start: float) -> dict[str, float]:
         end = min(start + window_duration, float(total_duration))
-        if times.size == 0 or values.size != times.size:
-            return 0.0, start
-        mask = (times >= start - tolerance) & (times < end + tolerance)
-        if not bool(np.any(mask)):
-            return 0.0, start
-        return float(np.mean(values[mask])), start
+        pre_start = max(0.0, start - max(1.0, window_duration * 0.5))
+        metrics = {
+            "rms_rise": 0.0,
+            "onset_novelty": 0.0,
+            "entrance_novelty": 0.0,
+            "energy_level": 0.0,
+            "window_rms": 0.0,
+            "pre_rms": 0.0,
+            "drop_score": 0.0,
+        }
+        if have_energy:
+            window_mask = (times >= start - tolerance) & (times < end + tolerance)
+            pre_mask = (times >= pre_start - tolerance) & (times < start - tolerance)
+            if bool(np.any(window_mask)):
+                window_rms = float(np.mean(values[window_mask]))
+                pre_rms = float(np.mean(values[pre_mask])) if bool(np.any(pre_mask)) else 0.0
+                metrics["window_rms"] = window_rms
+                metrics["pre_rms"] = pre_rms
+                metrics["rms_rise"] = (window_rms - pre_rms) / (abs(pre_rms) + 1e-9)
+                metrics["energy_level"] = window_rms / rms_scale
+        if onset_value_array.size:
+            window_onset_mask = (onset_time_array >= start - tolerance) & (
+                onset_time_array < end + tolerance
+            )
+            pre_onset_mask = (onset_time_array >= pre_start - tolerance) & (
+                onset_time_array < start - tolerance
+            )
+            if bool(np.any(window_onset_mask)):
+                window_onset = float(np.mean(onset_value_array[window_onset_mask]))
+                pre_onset = (
+                    float(np.mean(onset_value_array[pre_onset_mask]))
+                    if bool(np.any(pre_onset_mask))
+                    else 0.0
+                )
+                metrics["onset_novelty"] = (window_onset - pre_onset) / (abs(pre_onset) + 1e-9)
+            entrance_end = min(end, start + max(0.5, window_duration * 0.25))
+            entrance_mask = (onset_time_array >= start - tolerance) & (
+                onset_time_array < entrance_end + tolerance
+            )
+            if bool(np.any(entrance_mask)):
+                metrics["entrance_novelty"] = (
+                    float(np.mean(onset_value_array[entrance_mask])) / onset_scale
+                )
+        rms_term = min(max(metrics["rms_rise"], -1.0), 3.0)
+        onset_term = min(max(metrics["onset_novelty"], -1.0), 3.0)
+        metrics["drop_score"] = (
+            0.45 * rms_term
+            + 0.35 * onset_term
+            + 0.15 * metrics["entrance_novelty"]
+            + 0.05 * metrics["energy_level"]
+        )
+        return metrics
 
-    best_score = -math.inf
     best_start = evaluated[0]
-    for start in evaluated:
-        score, _ = _score(start)
-        if score > best_score + 1e-12:
-            best_score = score
+    best_metrics = _score(best_start)
+    for start in evaluated[1:]:
+        metrics = _score(start)
+        if metrics["drop_score"] > best_metrics["drop_score"] + 1e-12:
             best_start = start
-    return round(best_start, 6), round(min(best_start + window_duration, float(total_duration)), 6)
+            best_metrics = metrics
+
+    contributions = {
+        "rms_rise": max(best_metrics["rms_rise"], 0.0) * 0.45,
+        "onset_novelty": max(best_metrics["onset_novelty"], 0.0) * 0.35,
+        "entrance_novelty": best_metrics["entrance_novelty"] * 0.15,
+        "energy_level": best_metrics["energy_level"] * 0.05,
+    }
+    reason_parts = [
+        name
+        for name, value in sorted(
+            contributions.items(),
+            key=lambda item: item[1],
+            reverse=True,
+        )
+        if value > 1e-9
+    ]
+    reason = "+".join(reason_parts[:2]) or "no_novelty"
+    end = min(best_start + window_duration, float(total_duration))
+    return {
+        "start": round(best_start, 6),
+        "end": round(end, 6),
+        "duration_seconds": round(end - best_start, 6),
+        "reason": reason,
+        "drop_score": round(best_metrics["drop_score"], 6),
+        "rms_rise": round(best_metrics["rms_rise"], 6),
+        "onset_novelty": round(best_metrics["onset_novelty"], 6),
+        "entrance_novelty": round(best_metrics["entrance_novelty"], 6),
+        "window_rms": round(best_metrics["window_rms"], 6),
+        "pre_rms": round(best_metrics["pre_rms"], 6),
+    }
+
+
+def select_music_window(
+    beats: Sequence[float],
+    energy_times: Sequence[float],
+    energy_values: Sequence[float],
+    total_duration: float,
+    target_duration: float,
+    min_start_seconds: float = MUSIC_MIN_START_SECONDS,
+    onset_times: Sequence[float] | None = None,
+    onset_values: Sequence[float] | None = None,
+) -> tuple[float, float]:
+    """Select a beat-aligned drop/phrase window.
+
+    Args:
+        beats: Absolute beat timestamps in seconds.
+        energy_times: Music RMS sample timestamps in seconds.
+        energy_values: RMS values aligned with ``energy_times``.
+        total_duration: Music duration in seconds.
+        target_duration: Requested edit duration in seconds.
+        min_start_seconds: Preferred lower bound for the window start.
+        onset_times: Optional onset timestamps used for novelty scoring.
+        onset_values: Optional onset strengths aligned with ``onset_times``.
+
+    Returns:
+        The selected ``(start, end)`` window in seconds.
+    """
+    details = select_music_window_details(
+        beats,
+        energy_times,
+        energy_values,
+        total_duration,
+        target_duration,
+        min_start_seconds,
+        onset_times,
+        onset_values,
+    )
+    return float(details["start"]), float(details["end"])
 
 
 def analyze_music(
@@ -482,16 +828,17 @@ def analyze_music(
     target_duration: float,
     beats_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Load music beats and choose a high-energy window for the edit.
+    """Load music beats, resolve half/double tempo, and choose a drop/phrase window.
 
     Args:
         music_path: Music file path.
         target_duration: Requested edit duration in seconds.
-        beats_path: Optional precomputed beats JSON; otherwise beats are analyzed with librosa.
+        beats_path: Optional precomputed beats JSON; when audio is readable it is treated
+            as one candidate grid and compared against audio-derived grids.
 
     Returns:
-        Music analysis with absolute duration, ``window``, ``beats`` (window-relative) and
-        ``beat_times`` (absolute).
+        Music analysis with absolute duration, selected and alternate tempo, quarter and
+        eighth beat grids, and a ``window`` carrying ``reason`` and ``drop_score``.
 
     Raises:
         EditPlanError: If audio cannot be loaded or analyzed, or no usable beats exist.
@@ -505,68 +852,133 @@ def analyze_music(
     except (OSError, RuntimeError, ValueError, IngestError) as exc:
         audio_error = exc
     total_duration = float(samples.size) / float(sr) if sr else 0.0
-    source = "sidecar"
-    if beats_path is not None:
-        beats = load_beats(beats_path)
-        tempo_bpm = _infer_tempo(beats)
-    else:
-        if audio_error is not None:
-            raise EditPlanError(f"failed to load music {music_path}: {audio_error}") from audio_error
-        source = "librosa"
-        try:
-            tempo_value, beat_frames = librosa.beat.beat_track(y=samples, sr=float(sr))
-            beat_times = librosa.frames_to_time(beat_frames, sr=float(sr))
-            beats = [round(float(value), 6) for value in np.asarray(beat_times).reshape(-1)]
-            tempo_array = np.asarray(tempo_value).reshape(-1)
-            tempo_bpm = round(float(tempo_array[0]), 3) if tempo_array.size else 0.0
-        except (ValueError, FloatingPointError) as exc:
-            raise EditPlanError(f"failed to analyze music beats for {music_path}: {exc}") from exc
 
+    onset_envelope = np.asarray([], dtype=np.float64)
+    onset_frame_times = np.asarray([], dtype=np.float64)
+    detected_onset_times: list[float] = []
+    rms = np.asarray([], dtype=np.float64)
+    energy_times = np.asarray([], dtype=np.float64)
     if samples.size > 0 and sr:
+        hop_length = 512
+        onset_envelope = np.asarray(
+            librosa.onset.onset_strength(y=samples, sr=float(sr), hop_length=hop_length),
+            dtype=np.float64,
+        )
+        onset_frame_times = np.asarray(
+            librosa.frames_to_time(
+                np.arange(onset_envelope.shape[0]),
+                sr=float(sr),
+                hop_length=hop_length,
+                n_fft=2048,
+            ),
+            dtype=np.float64,
+        )
+        detected_frames = librosa.onset.onset_detect(
+            onset_envelope=onset_envelope,
+            sr=float(sr),
+            hop_length=hop_length,
+            units="frames",
+            backtrack=False,
+        )
+        detected_onset_times = [
+            round(float(value), 6)
+            for value in librosa.frames_to_time(
+                np.asarray(detected_frames).reshape(-1),
+                sr=float(sr),
+                hop_length=hop_length,
+            )
+        ]
         rms = np.asarray(
-            librosa.feature.rms(y=samples, frame_length=2048, hop_length=512)[0],
+            librosa.feature.rms(y=samples, frame_length=2048, hop_length=hop_length)[0],
             dtype=np.float64,
         )
         energy_times = np.asarray(
             librosa.frames_to_time(
                 np.arange(rms.shape[0]),
                 sr=float(sr),
-                hop_length=512,
+                hop_length=hop_length,
                 n_fft=2048,
             ),
             dtype=np.float64,
         )
-        energy_values = rms
+
+    candidates: list[dict[str, Any]] = []
+    if beats_path is not None:
+        sidecar_beats = load_beats(beats_path)
+        candidates.append(
+            {
+                "tempo_bpm": _infer_tempo(sidecar_beats),
+                "beats": list(sidecar_beats),
+                "alignment_score": round(
+                    _beat_alignment_score(detected_onset_times, sidecar_beats),
+                    6,
+                ),
+                "start_bpm": None,
+                "source": "sidecar",
+            }
+        )
+    if samples.size > 0 and sr:
+        candidates.extend(_tempo_candidates(samples, float(sr), detected_onset_times))
+    if not candidates:
+        if audio_error is not None:
+            raise EditPlanError(f"failed to load music {music_path}: {audio_error}") from audio_error
+        raise EditPlanError(f"failed to analyze music beats for {music_path}")
+
+    selected, alternate = _select_tempo_candidate(candidates)
+    beats = [round(float(beat), 6) for beat in selected["beats"]]
+    tempo_bpm = round(float(selected["tempo_bpm"]), 3)
+    alternate_tempo_bpm = (
+        round(float(alternate["tempo_bpm"]), 3) if alternate is not None else None
+    )
+    source = str(selected.get("source") or "librosa")
+
+    if samples.size > 0 and sr:
+        onset_values = onset_envelope
+        onset_times_for_window = onset_frame_times
     else:
-        # Sidecar beats can still drive the window when the audio file is unavailable.
         median_interval = 60.0 / tempo_bpm if tempo_bpm > 0.0 else 0.5
         total_duration = max(max(beats) + median_interval, float(target_duration))
         energy_times = np.asarray(beats, dtype=np.float64)
-        energy_values = np.ones(energy_times.shape[0], dtype=np.float64)
+        rms = np.ones(energy_times.shape[0], dtype=np.float64)
+        onset_times_for_window = np.asarray([], dtype=np.float64)
+        onset_values = np.asarray([], dtype=np.float64)
 
-    start, end = select_music_window(
+    window = select_music_window_details(
         beats,
         energy_times.tolist(),
-        energy_values.tolist(),
+        rms.tolist(),
         total_duration,
         target_duration,
+        MUSIC_MIN_START_SECONDS,
+        onset_times_for_window.tolist(),
+        onset_values.tolist(),
     )
+    start = float(window["start"])
+    end = float(window["end"])
     relative_beats = sorted(
         round(float(beat) - start, 6)
         for beat in beats
         if start - 1e-6 <= float(beat) <= end + 1e-6
     )
+    relative_beats = [max(0.0, relative) for relative in relative_beats]
     return {
         "music": str(Path(music_path).resolve()),
         "source": source,
         "duration_seconds": round(total_duration, 6),
         "tempo_bpm": tempo_bpm,
-        "window": {
-            "start": start,
-            "end": end,
-            "duration_seconds": round(end - start, 6),
-        },
-        "beats": [max(0.0, relative) for relative in relative_beats],
+        "alternate_tempo_bpm": alternate_tempo_bpm,
+        "tempo_candidates": [
+            {
+                "tempo_bpm": round(float(candidate["tempo_bpm"]), 3),
+                "alignment_score": round(float(candidate.get("alignment_score") or 0.0), 6),
+                "n_beats": len(candidate.get("beats") or []),
+                "source": str(candidate.get("source") or "librosa"),
+            }
+            for candidate in candidates
+        ],
+        "window": window,
+        "beats": relative_beats,
+        "subdivision_beats": _subdivision_beats(relative_beats, end - start),
         "beat_times": beats,
     }
 
@@ -652,10 +1064,15 @@ def build_planner_prompt(
     size = dict(evidence.get("size") or {})
     aspect = size.get("aspect_ratio") or "unknown"
     window = dict(music.get("window") or {})
+    impact_events = list(evidence.get("impact_events") or [])
     music_prompt = {
         "window": window,
         "tempo_bpm": music.get("tempo_bpm"),
+        "alternate_tempo_bpm": music.get("alternate_tempo_bpm"),
         "relative_beats": list(music.get("beats") or []),
+        "subdivision_beats": list(music.get("subdivision_beats") or []),
+        "drop_reason": window.get("reason"),
+        "drop_score": window.get("drop_score"),
     }
     lines = [
         "You are a senior video editor designing a short montage edit plan for the VCE renderer.",
@@ -668,6 +1085,9 @@ def build_planner_prompt(
         "",
         "STYLE BRIEF:",
         brief.strip(),
+        "",
+        "IMPACT EVENTS (deterministic, highest score first; these are the primary kill/hit anchors):",
+        json.dumps(impact_events, indent=2, sort_keys=True),
         "",
         "CONDENSED VEI EVIDENCE (deterministic measurements):",
         json.dumps(dict(evidence), indent=2, sort_keys=True),
@@ -691,6 +1111,18 @@ def build_planner_prompt(
         '   example "clip01"). Never use a file path, filename, URI or extension as asset_id.',
         '9. "color_grade" effect params MUST include numeric "exposure", "contrast" and "saturation".',
         '10. "chromatic_aberration" effect params MUST include numeric "amount".',
+        "11. IMPACT SYNC: each used gunshot_impact must land within one frame of a supplied beat.",
+        "    Trim the source window backward from the impact so the hit frame sits on the beat.",
+        "12. Prefer impact_events over motion windows for cut points. ace_banner is aftermath, not the",
+        "    kill sync point; never make an ACE-only finale without covering prior impact events.",
+        "13. SPEED: use keyframed ramps into kills (approach ~1.1-1.3x, slow ~0.4-0.7x around the",
+        "    impact, then 1x). NEVER use speed > 1.3 on kill/ACE-key moments.",
+        "14. FLASH: only on a drop/impact, at most 1-2 frames or a very short decay, and it must not",
+        "    fully wash the kill frame (cap opacity/duration).",
+        "15. ZOOM PUNCH / SHAKE: use transform keyframes on impacts (for example scale 1 -> 1.05 -> 1",
+        "    with a small x/y shake), not on unrelated shots.",
+        "16. MUSIC/AUDIO: set the music layer source_in to the music_window.start. Every game-audio",
+        "    slice must match its video layer source_in/source_out range.",
     ]
     if vision_hints:
         lines.extend(
@@ -972,6 +1404,194 @@ def rewrite_asset_paths(
     return _normalize_asset_ids(_walk(dict(plan)), video_path, music_path)
 
 
+def _plan_layers(plan: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """Return the flat layer list from common VCE plan shapes.
+
+    Args:
+        plan: Parsed VCE edit plan.
+
+    Returns:
+        A list of layer mappings, or an empty list.
+    """
+    direct = plan.get("layers")
+    if isinstance(direct, list):
+        return [layer for layer in direct if isinstance(layer, Mapping)]
+    for key in ("timeline", "video"):
+        nested = plan.get(key)
+        if isinstance(nested, Mapping):
+            layers = nested.get("layers", nested.get("tracks"))
+            if isinstance(layers, list):
+                return [layer for layer in layers if isinstance(layer, Mapping)]
+    tracks = plan.get("tracks")
+    if isinstance(tracks, list):
+        return [layer for layer in tracks if isinstance(layer, Mapping)]
+    return []
+
+
+def _event_records(evidence: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Normalize condensed impact events into timestamped records.
+
+    Args:
+        evidence: Condensed VEI evidence.
+
+    Returns:
+        Event dictionaries with rounded ``t``, ``kind`` and ``score`` values.
+    """
+    records: list[dict[str, Any]] = []
+    raw_events = evidence.get("impact_events")
+    if not isinstance(raw_events, list):
+        return records
+    for event in raw_events:
+        if not isinstance(event, Mapping):
+            continue
+        timestamp = _round(event.get("t", event.get("time", event.get("start"))))
+        kind = str(event.get("kind") or "")
+        if timestamp is None or not kind:
+            continue
+        records.append(
+            {
+                "t": timestamp,
+                "kind": kind,
+                "score": float(_round(event.get("score"), 3) or 0.0),
+            }
+        )
+    return records
+
+
+def _kill_event_records(events: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Return only kill/impact events, excluding aftermath banners.
+
+    Args:
+        events: Normalized event records.
+
+    Returns:
+        Kill/impact event records sorted by descending score then time.
+    """
+    kill_kinds = {"gunshot_impact", "kill_feed", "generic_impact"}
+    kills = [dict(event) for event in events if str(event.get("kind")) in kill_kinds]
+    kills.sort(key=lambda event: (-float(event.get("score") or 0.0), float(event.get("t") or 0.0)))
+    return kills
+
+
+def _source_layer_range(layer: Mapping[str, Any]) -> tuple[float, float] | None:
+    """Return a layer's finite source range when it has one.
+
+    Args:
+        layer: VCE layer mapping.
+
+    Returns:
+        ``(source_in, source_out)`` or ``None`` when the layer has no usable range.
+    """
+    source_in = _round(layer.get("source_in"), 6)
+    source_out = _round(layer.get("source_out"), 6)
+    if source_in is None or source_out is None or source_out <= source_in:
+        return None
+    return source_in, source_out
+
+
+def _layer_speed(layer: Mapping[str, Any]) -> float:
+    """Return a layer's positive speed, defaulting to ``1.0``.
+
+    Args:
+        layer: VCE layer mapping.
+
+    Returns:
+        The layer speed.
+    """
+    speed = _round(layer.get("speed"), 6)
+    return float(speed) if speed is not None and speed > 0.0 else 1.0
+
+
+def _range_contains(source_range: tuple[float, float], timestamp: float) -> bool:
+    """Return whether a source range contains a timestamp inclusively.
+
+    Args:
+        source_range: ``(source_in, source_out)`` in seconds.
+        timestamp: Source timestamp in seconds.
+
+    Returns:
+        ``True`` when the timestamp is inside the range.
+    """
+    return source_range[0] - 1e-6 <= timestamp <= source_range[1] + 1e-6
+
+
+def validate_plan_structure(
+    plan: Mapping[str, Any],
+    evidence: Mapping[str, Any],
+    music: Mapping[str, Any] | None = None,
+    *,
+    max_speed_on_impact: float = MAX_SPEED_ON_IMPACT,
+    min_impacts: int | None = None,
+) -> list[str]:
+    """Validate editing-grammar constraints that JSON schema checks cannot express.
+
+    The helper rejects plans that speed-ramp through an impact/ACE-key source window
+    above ``max_speed_on_impact`` and plans that fail to cover the strongest
+    deterministic kill events when the source has video layers with finite ranges.
+
+    Args:
+        plan: Parsed VCE edit plan.
+        evidence: Condensed VEI evidence containing ``impact_events``.
+        music: Optional music analysis (currently used to tolerate an empty window).
+        max_speed_on_impact: Maximum permitted speed for impact-overlapping video layers.
+        min_impacts: Required number of covered kill events. Defaults to
+            ``min(2, number of kill events)`` when kill events exist.
+
+    Returns:
+        A list of human-readable structural validation errors; empty when valid.
+    """
+    del music  # Reserved for future music-window grammar checks.
+    events = _event_records(evidence)
+    kills = _kill_event_records(events)
+    source_layers = [
+        layer
+        for layer in _plan_layers(plan)
+        if str(layer.get("type") or "").lower() == "video"
+        and _source_layer_range(layer) is not None
+    ]
+    errors: list[str] = []
+
+    for layer in source_layers:
+        source_range = _source_layer_range(layer)
+        if source_range is None:
+            continue
+        source_in, source_out = source_range
+        speed = _layer_speed(layer)
+        overlapping = [
+            event
+            for event in events
+            if source_in - 1e-6 <= float(event["t"]) <= source_out + 1e-6
+        ]
+        if overlapping and speed > max_speed_on_impact + 1e-9:
+            event = min(overlapping, key=lambda item: abs(float(item["t"]) - source_in))
+            errors.append(
+                f"layer {layer.get('id')!r} uses speed {speed:.3f} > "
+                f"{max_speed_on_impact:.3f} over {event['kind']} at {event['t']}s "
+                f"(source {source_in}-{source_out}s)"
+            )
+
+    if kills and source_layers:
+        strongest = kills[:3]
+        covered = {
+            float(event["t"])
+            for event in strongest
+            if any(
+                (source_range := _source_layer_range(layer)) is not None
+                and _range_contains(source_range, float(event["t"]))
+                for layer in source_layers
+            )
+        }
+        required = min_impacts if min_impacts is not None else min(2, len(strongest))
+        if len(covered) < required:
+            errors.append(
+                "insufficient impact coverage: "
+                f"covered {len(covered)} of {len(strongest)} top kill events, "
+                f"required {required}; top kill events are "
+                + ", ".join(f"{event['kind']}@{event['t']}s" for event in strongest)
+            )
+    return errors
+
+
 def _run_vce_validation(vce_bin: str | Path, plan_path: str | Path) -> tuple[bool, str]:
     """Run ``vce render <plan_path> --validate-only`` on a plan file.
 
@@ -987,6 +1607,44 @@ def _run_vce_validation(vce_bin: str | Path, plan_path: str | Path) -> tuple[boo
         completed = subprocess.run(command, capture_output=True, text=True, check=False, timeout=300)
     except (OSError, subprocess.SubprocessError) as exc:
         return False, f"failed to run vce validation: {exc}"
+    output = "\n".join(part for part in (completed.stdout.strip(), completed.stderr.strip()) if part)
+    return completed.returncode == 0, output
+
+
+def _run_vce_render(
+    vce_bin: str | Path,
+    plan_path: str | Path,
+    output_path: str | Path,
+) -> tuple[bool, str]:
+    """Render a validated plan with ``vce render <plan> -o <output>``.
+
+    Args:
+        vce_bin: Path to the ``vce`` executable.
+        plan_path: Plan JSON path.
+        output_path: Destination MP4 path.
+
+    Returns:
+        A tuple of success and combined stdout/stderr diagnostics.
+    """
+    target = Path(output_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    command = [
+        str(vce_bin),
+        "render",
+        str(plan_path),
+        "-o",
+        str(target),
+    ]
+    try:
+        completed = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=1800,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, f"failed to run vce render: {exc}"
     output = "\n".join(part for part in (completed.stdout.strip(), completed.stderr.strip()) if part)
     return completed.returncode == 0, output
 
@@ -1029,6 +1687,125 @@ def _count_layers(plan: Mapping[str, Any]) -> int:
     return len(tracks) if isinstance(tracks, list) else 0
 
 
+def _collect_plan_errors(
+    plan: Mapping[str, Any],
+    target: Path,
+    evidence: Mapping[str, Any],
+    music: Mapping[str, Any],
+    validate_vce: str | Path | None,
+) -> tuple[list[str], str | None]:
+    """Collect structural and VCE validation errors for a plan.
+
+    Args:
+        plan: Parsed VCE edit plan.
+        target: Written plan path passed to ``vce``.
+        evidence: Condensed VEI evidence.
+        music: Music analysis.
+        validate_vce: Optional ``vce`` executable path.
+
+    Returns:
+        A tuple of structural error messages and VCE diagnostics when validation failed.
+    """
+    structural_errors = validate_plan_structure(plan, evidence, music)
+    vce_errors: str | None = None
+    if validate_vce is not None:
+        ok, output = _run_vce_validation(validate_vce, target)
+        if not ok:
+            vce_errors = output
+    return structural_errors, vce_errors
+
+
+def _validation_repair_prompt(
+    base_prompt: str,
+    plan: Mapping[str, Any],
+    structural_errors: Sequence[str],
+    vce_errors: str | None,
+) -> str:
+    """Build a prompt that repairs structural or schema validation failures.
+
+    Args:
+        base_prompt: Original planner prompt.
+        plan: Invalid plan.
+        structural_errors: Editing-grammar validation errors.
+        vce_errors: VCE validation diagnostics.
+
+    Returns:
+        The repair prompt.
+    """
+    lines = [base_prompt, ""]
+    if vce_errors:
+        lines.extend(
+            [
+                "The previous plan failed VCE validation with these errors:",
+                vce_errors,
+                "",
+            ]
+        )
+    if structural_errors:
+        lines.extend(
+            [
+                "The previous plan failed structural editing-grammar validation with these errors:",
+                *[f"- {error}" for error in structural_errors],
+                "",
+            ]
+        )
+    lines.extend(
+        [
+            "REPAIR REQUIREMENTS:",
+            '- Every video/audio/image layer "asset_id" must exactly match an id in "assets[]",',
+            "  never a file path, filename, URI or extension.",
+            '- Every "color_grade" effect params object must include "exposure", "contrast" and',
+            '  "saturation". Every "chromatic_aberration" params object must include "amount".',
+            "- Never use speed > 1.3 on a video layer whose source range contains an impact or ACE event.",
+            "- Cover the strongest gunshot_impact/kill_feed events from the evidence before an ACE outro.",
+            "",
+            "Previous plan JSON:",
+            json.dumps(dict(plan), indent=2),
+            "",
+            "Return ONLY a corrected JSON plan that fixes these validation errors.",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def _verifier_repair_prompt(
+    base_prompt: str,
+    plan: Mapping[str, Any],
+    report: Mapping[str, Any],
+) -> str:
+    """Build a repair prompt from a deterministic post-render verifier report.
+
+    Args:
+        base_prompt: Original planner prompt.
+        plan: Rendered plan that failed verification.
+        report: Verifier report JSON.
+
+    Returns:
+        The repair prompt.
+    """
+    return "\n".join(
+        [
+            base_prompt,
+            "",
+            "The rendered edit failed post-render verification. Verifier report JSON:",
+            json.dumps(dict(report), indent=2, sort_keys=True),
+            "",
+            "REPAIR REQUIREMENTS:",
+            "- Put each used gunshot_impact on a supplied beat; trim backward from the impact.",
+            "- Prefer impact_events over motion; do not use ace_banner as a substitute for prior kills.",
+            "- Keep speed <= 1.3 on kill/ACE-key source ranges; slow into impacts instead of speeding up.",
+            "- Use flash only briefly on impacts and never wash the kill frame.",
+            "- Keep the music layer source_in equal to the selected music window start.",
+            "- Make game-audio slices match their video layer source_in/source_out ranges.",
+            "",
+            "Previous plan JSON:",
+            json.dumps(dict(plan), indent=2),
+            "",
+            "Return ONLY a corrected JSON plan that improves the failing verifier metrics.",
+        ]
+    )
+
+
 def generate_edit_plan(
     *,
     index_path: str | Path,
@@ -1042,6 +1819,9 @@ def generate_edit_plan(
     understanding_path: str | Path | None = None,
     keyframes_sheet: str | Path | None = None,
     validate_vce: str | Path | None = None,
+    verify_render: bool = False,
+    render_out: str | Path | None = None,
+    max_repair: int = 2,
     model: str | None = None,
     provider: TextProvider | None = None,
 ) -> dict[str, Any]:
@@ -1058,17 +1838,25 @@ def generate_edit_plan(
         beats_path: Optional precomputed beats JSON path.
         understanding_path: Optional understanding markdown path.
         keyframes_sheet: Optional keyframe contact-sheet image path.
-        validate_vce: Optional path to the ``vce`` executable for plan validation.
+        validate_vce: Optional path to the ``vce`` executable for validation and rendering.
+        verify_render: Render with ``validate_vce`` and run the post-render verifier.
+        render_out: Optional rendered MP4 path; defaults to the plan stem plus ``.mp4``.
+        max_repair: Maximum verifier-driven repair retries (capped at 2).
         model: Planner model identifier; defaults to ``opencode/deepseek-v4.1-flash-free``.
         provider: Optional text provider override (used by tests).
 
     Returns:
-        A summary with ``out``, ``duration``, ``n_layers``, ``music_window`` and ``model``.
+        A summary with ``out``, ``duration``, ``n_layers``, ``music_window``, ``model`` and,
+        when verification runs, ``render`` and ``verification``.
 
     Raises:
-        EditPlanError: If inputs cannot be read, the model output is unusable, or validation
-            still fails after one repair pass.
+        EditPlanError: If inputs cannot be read, the model output is unusable, or
+            verification is requested without a VCE executable.
+        EditPlanValidationError: If validation or post-render verification still fails after
+            the configured repair passes.
     """
+    if verify_render and validate_vce is None:
+        raise EditPlanError("--verify-render requires --validate-vce")
     planner_model = model or DEFAULT_PLANNER_MODEL
     index = _load_json(index_path)
     schema = _load_json(schema_path)
@@ -1098,43 +1886,104 @@ def generate_edit_plan(
     )
     plan = rewrite_asset_paths(parse_plan_text(active_provider.complete(prompt)), video_path, music_path)
     target = _write_plan(out_path, plan)
-    if validate_vce is not None:
-        ok, errors = _run_vce_validation(validate_vce, target)
-        if not ok:
-            repair_prompt = "\n".join(
-                [
-                    prompt,
-                    "",
-                    "The previous plan failed VCE validation with these errors:",
-                    errors,
-                    "",
-                    "REPAIR REQUIREMENTS:",
-                    '- Every video/audio/image layer "asset_id" must exactly match an id in "assets[]",',
-                    "  never a file path, filename, URI or extension.",
-                    '- Every "color_grade" effect params object must include "exposure", "contrast" and',
-                    '  "saturation". Every "chromatic_aberration" params object must include "amount".',
-                    "",
-                    "Previous plan JSON:",
-                    json.dumps(plan, indent=2),
-                    "",
-                    "Return ONLY a corrected JSON plan that fixes these validation errors.",
-                ]
+    structural_errors, vce_errors = _collect_plan_errors(
+        plan,
+        target,
+        evidence,
+        music,
+        validate_vce,
+    )
+    if structural_errors or vce_errors:
+        repair_prompt = _validation_repair_prompt(
+            prompt,
+            plan,
+            structural_errors,
+            vce_errors,
+        )
+        repaired = parse_plan_text(active_provider.complete(repair_prompt))
+        plan = rewrite_asset_paths(repaired, video_path, music_path)
+        target = _write_plan(out_path, plan)
+        structural_errors, vce_errors = _collect_plan_errors(
+            plan,
+            target,
+            evidence,
+            music,
+            validate_vce,
+        )
+        if structural_errors or vce_errors:
+            details = list(structural_errors)
+            if vce_errors:
+                details.append(f"VCE validation failed: {vce_errors}")
+            raise EditPlanValidationError(
+                "plan validation failed after one repair pass: " + "; ".join(details)
             )
-            repaired = parse_plan_text(active_provider.complete(repair_prompt))
+
+    verification: dict[str, Any] | None = None
+    render_path: Path | None = None
+    if verify_render:
+        from video_evidence_index.edit.verify import verify_render as _verify_render
+
+        assert validate_vce is not None
+        render_path = (
+            Path(render_out) if render_out is not None else Path(out_path).with_suffix(".mp4")
+        )
+        rendered, render_output = _run_vce_render(validate_vce, target, render_path)
+        if not rendered:
+            raise EditPlanValidationError(f"vce render failed: {render_output}")
+        verification = _verify_render(
+            target,
+            render_path,
+            events=evidence.get("impact_events"),
+            beats=music.get("beats"),
+        )
+        repair_attempts = 0
+        max_attempts = max(0, min(int(max_repair), 2))
+        while not bool(verification.get("passed")) and repair_attempts < max_attempts:
+            repair_attempts += 1
+            verifier_prompt = _verifier_repair_prompt(prompt, plan, verification)
+            repaired = parse_plan_text(active_provider.complete(verifier_prompt))
             plan = rewrite_asset_paths(repaired, video_path, music_path)
             target = _write_plan(out_path, plan)
-            repaired_ok, repaired_errors = _run_vce_validation(validate_vce, target)
-            if not repaired_ok:
+            structural_errors, vce_errors = _collect_plan_errors(
+                plan,
+                target,
+                evidence,
+                music,
+                validate_vce,
+            )
+            if structural_errors or vce_errors:
+                details = list(structural_errors)
+                if vce_errors:
+                    details.append(f"VCE validation failed: {vce_errors}")
                 raise EditPlanValidationError(
-                    f"VCE validation failed after one repair pass: {repaired_errors}"
+                    "verifier repair produced an invalid plan: " + "; ".join(details)
                 )
-    return {
+            rendered, render_output = _run_vce_render(validate_vce, target, render_path)
+            if not rendered:
+                raise EditPlanValidationError(f"vce render failed after repair: {render_output}")
+            verification = _verify_render(
+                target,
+                render_path,
+                events=evidence.get("impact_events"),
+                beats=music.get("beats"),
+            )
+        if not bool(verification.get("passed")):
+            raise EditPlanValidationError(
+                "post-render verification failed after "
+                f"{repair_attempts} repair pass(es); report: {verification.get('report')}"
+            )
+
+    summary: dict[str, Any] = {
         "out": str(target),
         "duration": float(duration),
         "n_layers": _count_layers(plan),
         "music_window": dict(music.get("window") or {}),
         "model": planner_model,
     }
+    if verification is not None and render_path is not None:
+        summary["render"] = str(render_path)
+        summary["verification"] = verification
+    return summary
 
 
 __all__ = [
@@ -1144,6 +1993,8 @@ __all__ = [
     "MAX_MOTION_WINDOWS",
     "MAX_SCHEMA_CHARS",
     "MAX_SHOT_RANGES",
+    "MAX_SPEED_ON_IMPACT",
+    "MUSIC_ANALYSIS_START_BPM",
     "MUSIC_MIN_START_SECONDS",
     "PLAN_SCHEMA_VERSION",
     "PLAN_TIMEOUT_SECONDS",
@@ -1161,5 +2012,7 @@ __all__ = [
     "rewrite_asset_paths",
     "schema_for_prompt",
     "select_music_window",
+    "select_music_window_details",
+    "validate_plan_structure",
     "write_beats_sidecar",
 ]

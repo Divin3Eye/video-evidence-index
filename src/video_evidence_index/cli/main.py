@@ -95,13 +95,38 @@ def main(argv: Sequence[str] | None = None) -> int:
     edit_parser.add_argument("--beats", default=None, help="Optional precomputed beats JSON sidecar.")
     edit_parser.add_argument("--understanding", default=None, help="Optional understanding markdown path.")
     edit_parser.add_argument("--keyframes-sheet", default=None, help="Optional keyframe contact-sheet image.")
-    edit_parser.add_argument("--validate-vce", default=None, help="Optional path to the vce executable.")
+    edit_parser.add_argument(
+        "--validate-vce",
+        "--vce",
+        dest="validate_vce",
+        default=None,
+        help="Optional path to the vce executable.",
+    )
+    edit_parser.add_argument(
+        "--verify-render",
+        action="store_true",
+        help="Render with --validate-vce and run the post-render verifier (requires --validate-vce).",
+    )
+    edit_parser.add_argument(
+        "--render-out",
+        default=None,
+        help="Optional rendered MP4 path (default: plan stem + .mp4).",
+    )
+    edit_parser.add_argument(
+        "--max-repair",
+        default=2,
+        type=int,
+        help="Maximum verifier-driven repair retries (default: 2, capped at 2).",
+    )
     edit_parser.add_argument(
         "--model",
         default=DEFAULT_PLANNER_MODEL,
         help=f"Planner model (default: {DEFAULT_PLANNER_MODEL}).",
     )
     args = parser.parse_args(argv)
+    if args.command == "edit" and args.verify_render and not args.validate_vce:
+        print("edit failed: --verify-render requires --validate-vce", file=sys.stderr)
+        return 2
     if args.command == "process":
         result = process_video(args.video_path, out_dir=str(args.out), interpret_enabled=not args.no_interpret)
         print(
@@ -132,6 +157,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 understanding_path=args.understanding,
                 keyframes_sheet=args.keyframes_sheet,
                 validate_vce=args.validate_vce,
+                verify_render=args.verify_render,
+                render_out=args.render_out,
+                max_repair=args.max_repair,
                 model=args.model,
             )
         except EditPlanError as exc:

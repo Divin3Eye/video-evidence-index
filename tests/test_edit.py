@@ -15,13 +15,18 @@ import pytest
 
 from video_evidence_index.edit import (
     DEFAULT_PLANNER_MODEL,
+    analyze_music,
     condense_index,
     generate_edit_plan,
     rewrite_asset_paths,
     schema_for_prompt,
     select_music_window,
+    validate_plan_structure,
 )
 from video_evidence_index.edit import planner as planner_module
+from video_evidence_index.edit import verify as verify_module
+
+LOCK_N_LOAD_PATH = Path("/workspace/vce-test/music/hxi_lock_n_load.mp3")
 
 cli_main_module = importlib.import_module("video_evidence_index.cli.main")
 
@@ -172,6 +177,121 @@ def test_select_music_window_prefers_high_energy_after_fifteen_seconds() -> None
     assert start >= 15.0
     assert 17.0 <= start <= 22.0
     assert end - start == pytest.approx(4.0)
+
+
+@pytest.mark.skipif(not LOCK_N_LOAD_PATH.exists(), reason="Lock n Load fixture is unavailable")
+def test_analyze_music_lock_n_load_resolves_half_time_and_prefers_drop() -> None:
+    analysis = analyze_music(LOCK_N_LOAD_PATH, 8.0)
+
+    assert analysis["tempo_bpm"] == pytest.approx(129.2, abs=15.0)
+    assert analysis["alternate_tempo_bpm"] is not None
+    assert max(analysis["tempo_bpm"], analysis["alternate_tempo_bpm"]) / min(
+        analysis["tempo_bpm"], analysis["alternate_tempo_bpm"]
+    ) == pytest.approx(2.0, abs=0.2)
+    assert len(analysis["beats"]) >= 15
+    assert len(analysis["subdivision_beats"]) >= len(analysis["beats"])
+    assert analysis["beats"] == sorted(analysis["beats"])
+    assert analysis["beats"][0] >= 0.0
+
+    window = analysis["window"]
+    start = float(window["start"])
+    assert window["reason"]
+    assert float(window["drop_score"]) > 0.0
+    plateau_without_novelty = (
+        84.0 <= start <= 88.0
+        and float(window["rms_rise"]) < 0.2
+        and float(window["onset_novelty"]) < 0.2
+    )
+    assert not plateau_without_novelty
+
+
+def _video_layer(
+    layer_id: str,
+    source_in: float,
+    source_out: float,
+    *,
+    speed: float = 1.0,
+) -> dict[str, Any]:
+    """Build a minimal video layer for structural validation tests.
+
+    Args:
+        layer_id: Layer identifier.
+        source_in: Source start in seconds.
+        source_out: Source end in seconds.
+        speed: Layer speed.
+
+    Returns:
+        A VCE video layer mapping.
+    """
+    return {
+        "id": layer_id,
+        "type": "video",
+        "in": 0.0,
+        "out": (source_out - source_in) / speed,
+        "source_in": source_in,
+        "source_out": source_out,
+        "speed": speed,
+        "z_order": 1,
+    }
+
+
+def test_validate_plan_structure_rejects_impact_speed_and_missing_coverage() -> None:
+    evidence = {
+        "impact_events": [
+            {"t": 4.9, "kind": "gunshot_impact", "score": 0.9},
+            {"t": 6.0, "kind": "gunshot_impact", "score": 0.8},
+        ]
+    }
+    plan = {
+        "layers": [_video_layer("bad", 4.0, 5.5, speed=2.6)],
+    }
+    errors = validate_plan_structure(plan, evidence)
+    assert any("speed" in error for error in errors)
+    assert any("impact coverage" in error for error in errors)
+
+
+def test_validate_plan_structure_accepts_impact_cover_with_capped_speed() -> None:
+    evidence = {
+        "impact_events": [
+            {"t": 4.9, "kind": "gunshot_impact", "score": 0.9},
+            {"t": 6.0, "kind": "gunshot_impact", "score": 0.8},
+        ]
+    }
+    plan = {
+        "layers": [
+            _video_layer("hit_one", 4.3, 5.3),
+            _video_layer("hit_two", 5.6, 6.4, speed=1.3),
+        ]
+    }
+    assert validate_plan_structure(plan, evidence) == []
+
+
+def test_planner_prompt_includes_impact_events_and_editing_grammar() -> None:
+    prompt = planner_module.build_planner_prompt(
+        {
+            "size": {"aspect_ratio": "16:9"},
+            "impact_events": [{"t": 4.899, "kind": "gunshot_impact", "score": 0.9}],
+        },
+        "Brief.",
+        {
+            "window": {"start": 55.0, "end": 63.0, "reason": "rms_rise", "drop_score": 0.7},
+            "tempo_bpm": 129.2,
+            "alternate_tempo_bpm": 64.6,
+            "beats": [0.0, 0.464, 0.929],
+            "subdivision_beats": [0.0, 0.232, 0.464],
+        },
+        "{}",
+        "compact",
+        8.0,
+    )
+    assert "IMPACT EVENTS" in prompt
+    assert '"t": 4.899' in prompt
+    assert "Trim the source window backward from the impact" in prompt
+    assert "ace_banner is aftermath" in prompt
+    assert "NEVER use speed > 1.3" in prompt
+    assert "music_window.start" in prompt
+    assert '"alternate_tempo_bpm": 64.6' in prompt
+    assert '"subdivision_beats"' in prompt
 
 
 def test_rewrite_asset_paths_makes_video_and_music_absolute(tmp_path: Path) -> None:
@@ -358,6 +478,87 @@ def test_generate_edit_plan_repairs_once_after_validation_error(
     assert len(calls) == 2
     assert "failed VCE validation" in provider.prompts[1]
     assert json.loads(out_path.read_text(encoding="utf-8"))["layers"][0]["id"] == "fixed"
+
+
+def test_generate_edit_plan_repairs_once_after_verifier_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    audio = _write_tone(tmp_path / "song.wav")
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"fake video")
+    index_path = tmp_path / "clip.json"
+    index_path.write_text(json.dumps(_synthetic_index()), encoding="utf-8")
+    brief_path = tmp_path / "brief.md"
+    brief_path.write_text("Brief.", encoding="utf-8")
+    schema_path = tmp_path / "edit_plan.schema.json"
+    schema_path.write_text(json.dumps({"type": "object"}), encoding="utf-8")
+    beats_path = tmp_path / "beats.json"
+    beats_path.write_text(json.dumps({"beats": [float(second) for second in range(31)]}), encoding="utf-8")
+    out_path = tmp_path / "plan.json"
+    render_path = tmp_path / "render.mp4"
+    base_layer = {
+        "id": "hit",
+        "type": "video",
+        "in": 0.0,
+        "out": 4.0,
+        "source_in": 4.5,
+        "source_out": 9.0,
+        "speed": 1.2,
+        "z_order": 1,
+    }
+    provider = FakeTextProvider(
+        [
+            json.dumps({"schema_version": "0.1.0", "layers": [base_layer]}),
+            json.dumps({"schema_version": "0.1.0", "layers": [{**base_layer, "speed": 1.0}]}),
+        ]
+    )
+    verify_calls: list[tuple[Path, Path]] = []
+    reports = iter(
+        [
+            {"passed": False, "report": str(tmp_path / "render.verify.json"), "metrics": {}},
+            {"passed": True, "report": str(tmp_path / "render.verify.json"), "metrics": {}},
+        ]
+    )
+
+    def _fake_validate(_binary: str | Path, _plan_path: str | Path) -> tuple[bool, str]:
+        return True, ""
+
+    def _fake_render(
+        _binary: str | Path, _plan_path: str | Path, output_path: str | Path
+    ) -> tuple[bool, str]:
+        Path(output_path).write_bytes(b"fake render")
+        return True, ""
+
+    def _fake_verify(
+        plan_path: str | Path,
+        render: str | Path,
+        **_kwargs: Any,
+    ) -> dict[str, Any]:
+        verify_calls.append((Path(plan_path), Path(render)))
+        return next(reports)
+
+    monkeypatch.setattr(planner_module, "_run_vce_validation", _fake_validate)
+    monkeypatch.setattr(planner_module, "_run_vce_render", _fake_render)
+    monkeypatch.setattr(verify_module, "verify_render", _fake_verify)
+    summary = generate_edit_plan(
+        index_path=index_path,
+        video_path=video,
+        music_path=audio,
+        brief_path=brief_path,
+        schema_path=schema_path,
+        out_path=out_path,
+        duration=4.0,
+        beats_path=beats_path,
+        validate_vce="vce",
+        verify_render=True,
+        render_out=render_path,
+        provider=provider,
+    )
+
+    assert len(verify_calls) == 2
+    assert "failed post-render verification" in provider.prompts[1]
+    assert summary["render"] == str(render_path)
+    assert summary["verification"]["passed"] is True
 
 
 def test_cli_edit_uses_default_planner_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
