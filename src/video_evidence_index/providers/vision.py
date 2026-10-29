@@ -45,8 +45,10 @@ def _run_opencode_cli(model: str, prompt: str, image_path: str | Path | None) ->
     """
     command = ["opencode", "run", "--auto", "--format", "default", "-m", model]
     if image_path is not None:
-        command.extend(["-f", str(image_path)])
-    command.append(prompt)
+        # --file attaches the image; -- separates the prompt so it is never parsed as a path.
+        command.extend(["--file", str(image_path), "--", prompt])
+    else:
+        command.extend(["--", prompt])
     try:
         completed = subprocess.run(
             command,

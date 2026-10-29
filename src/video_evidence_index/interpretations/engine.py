@@ -128,13 +128,19 @@ class InterpretationEngine:
             if content is None:
                 stats.abstentions += 1
                 continue
+            grounded_ids = list(
+                dict.fromkeys(
+                    list(outcome.job.shot_measurement_ids or [])
+                    + list(outcome.job.keyframe_measurement_ids or [])
+                )
+            )
             candidate = self._visual_candidate(
                 video_id=video_id,
                 content=content,
                 confidence=float(content.get("confidence") or 0.0),
                 start=float(outcome.job.shot_start),
                 end=float(outcome.job.shot_end),
-                measurement_ids=list(outcome.job.keyframe_measurement_ids or []),
+                measurement_ids=grounded_ids,
                 vision_provider=self.vision_provider,
             )
             emitted = self._emit_grounded(validator, stats, candidate, resolved)
@@ -531,8 +537,8 @@ class InterpretationEngine:
                 continue
             if float(measurement.start) - EPSILON_SECONDS <= start <= float(measurement.end) + EPSILON_SECONDS:
                 return [str(measurement.measurement_id)]
-        full_clip = [str(measurement.measurement_id) for measurement in ordered if str(measurement.type) == "audio" and "meas_audio_001" == str(measurement.measurement_id)]
-        return full_clip
+        full_clip = [str(measurement.measurement_id) for measurement in ordered if str(measurement.type) == "audio"]
+        return full_clip[:1]
 
     # ------------------------------------------------------------------- video level
 

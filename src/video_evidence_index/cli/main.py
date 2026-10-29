@@ -10,6 +10,19 @@ from typing import Any
 from video_evidence_index.pipeline.orchestrator import EndToEndOrchestrator
 
 
+def _jsonable(value: Any) -> Any:
+    """Convert pydantic models and nested structures into JSON-serializable data."""
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if hasattr(value, "model_dump"):
+        return value.model_dump(mode="json")
+    if isinstance(value, dict):
+        return {str(k): _jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(v) for v in value]
+    return str(value)
+
+
 def process_video(
     video_path: str,
     out_dir: str = "indexes",
@@ -37,8 +50,8 @@ def process_video(
         "index": context.get("index_document") or {},
         "stored_path": context.get("stored_path"),
         "validation_errors": context.get("validation_errors") or [],
-        "interpretations": context.get("interpretations") or [],
-        "interpretation_stats": context.get("interpretation_stats") or {},
+        "interpretations": _jsonable(context.get("interpretations") or []),
+        "interpretation_stats": _jsonable(context.get("interpretation_stats") or {}),
         "understanding_path": context.get("understanding_path"),
     }
 
