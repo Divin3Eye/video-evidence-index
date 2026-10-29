@@ -49,8 +49,8 @@ from video_evidence_index.models.base import Confidence, DeterministicProvenance
 from video_evidence_index.utils import media
 
 
-ENGINE_VERSION = "1.1.0"
-DEFAULT_ANALYSIS_WIDTH = 320
+ENGINE_VERSION = "1.2.0"
+DEFAULT_ANALYSIS_WIDTH = 160
 DEFAULT_MOTION_FPS = 2.0
 DEFAULT_DENSIFY_WINDOW_SECONDS = 0.5
 DEFAULT_SALIENCY_EVENT_LIMIT = 8
@@ -315,8 +315,13 @@ class FastMeasurementEngine:
                 timestamp, frame = current
                 phase_started = time.perf_counter()
                 gray = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY) if frame.ndim == 3 and frame.shape[2] >= 3 else frame
-                luma_mean = float(np.mean(gray)) if gray.size else 0.0
-                luma_std = float(np.std(gray)) if gray.size else 0.0
+                if gray.size:
+                    luma_stats_mean, luma_stats_std = cv2.meanStdDev(gray)
+                    luma_mean = float(luma_stats_mean[0, 0])
+                    luma_std = float(luma_stats_std[0, 0])
+                else:
+                    luma_mean = 0.0
+                    luma_std = 0.0
                 run_heavy = False
                 if prev_pair is not None:
                     prev_timestamp, prev_frame = prev_pair

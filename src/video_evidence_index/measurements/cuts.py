@@ -48,7 +48,7 @@ def _mean_abs_diff(first: np.ndarray, second: np.ndarray) -> float:
     """
     if first.size == 0 or second.size == 0 or first.shape != second.shape:
         return 0.0
-    return float(np.mean(np.abs(first.astype(np.float32) - second.astype(np.float32))))
+    return float(cv2.absdiff(first, second).mean())
 
 
 def hard_cut_events(
