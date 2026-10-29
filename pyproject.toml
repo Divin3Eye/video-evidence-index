@@ -25,6 +25,7 @@ scenemodel = [
 ]
 asr = [
     "faster-whisper>=1.0.0,<2",
+    "av>=12,<14",
 ]
 vector = [
     "qdrant-client>=1.9.0,<2",

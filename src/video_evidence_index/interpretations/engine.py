@@ -149,7 +149,11 @@ class InterpretationEngine:
 
         transcript_interpretations = self._transcript_interpretations(ingest, resolved, stats, validator)
         interpretations.extend(transcript_interpretations)
-        interpretations.extend(self._video_level_interpretations(ingest, resolved, stats, validator, video_id))
+        interpretations.extend(
+            self._video_level_interpretations(
+                ingest, resolved, stats, validator, video_id, visual_interpretations=list(interpretations)
+            )
+        )
         return interpretations, stats
 
     # ------------------------------------------------------------------ vision
@@ -549,6 +553,7 @@ class InterpretationEngine:
         stats: GroundingStats,
         validator: GroundingValidator,
         video_id: str,
+        visual_interpretations: list[Interpretation] | None = None,
     ) -> list[Interpretation]:
         """Run the video-level narrative pass and emit grounded interpretations.
 
@@ -563,10 +568,21 @@ class InterpretationEngine:
             The accepted video-level interpretations.
         """
         duration_seconds = float(getattr(ingest, "duration_seconds", 0.0) or 0.0)
-        boundaries = self._shot_boundaries(ingest, measurements, None, duration_seconds)
         summaries: list[str] = []
-        for start, end in boundaries:
-            summaries.append(f"shot window {float(start):.1f}s to {float(end):.1f}s")
+        for interpretation in list(visual_interpretations or []):
+            if str(getattr(interpretation, "type", "")) != "visual":
+                continue
+            content = dict(getattr(interpretation, "content", None) or {})
+            summary = str(content.get("shot_summary") or "").strip()
+            if not summary:
+                continue
+            start = float(getattr(interpretation, "start", 0.0) or 0.0)
+            end = float(getattr(interpretation, "end", 0.0) or 0.0)
+            summaries.append(f"{start:.1f}s-{end:.1f}s: {summary}")
+        if not summaries:
+            boundaries = self._shot_boundaries(ingest, measurements, None, duration_seconds)
+            for start, end in boundaries:
+                summaries.append(f"shot window {float(start):.1f}s to {float(end):.1f}s")
         prompt = build_video_level_prompt(summaries)
         content: dict[str, Any] | None = None
         for attempt in (0, 1):

@@ -16,3 +16,5 @@ pyscenedetect>=0.6.1,<1
 # pipeline falls back to documented stubs when these are unavailable.
 faster-whisper>=1.0.0,<2 ; extra == "asr"
 qdrant-client>=1.9.0,<2 ; extra == "vector"
+
+av>=12,<14

@@ -117,8 +117,23 @@ class InterpretStage(Stage):
                 }
             )
         transcript_segments: list[dict[str, Any]] = []
+        for interpretation in list(context.get("interpretations") or []):
+            if str(getattr(interpretation, "type", "")) != "transcript":
+                continue
+            content = dict(getattr(interpretation, "content", None) or {})
+            text = str(content.get("text") or content.get("transcript") or "").strip()
+            if not text:
+                continue
+            transcript_segments.append(
+                {
+                    "start": float(content.get("start") or getattr(interpretation, "start", 0.0) or 0.0),
+                    "end": float(content.get("end") or getattr(interpretation, "end", 0.0) or 0.0),
+                    "speaker": str(content.get("speaker") or "SPEAKER_00"),
+                    "text": text,
+                }
+            )
         features = context.get("features")
-        if features is not None and getattr(features, "transcript_segments", None):
+        if not transcript_segments and features is not None and getattr(features, "transcript_segments", None):
             for segment in list(getattr(features, "transcript_segments") or []):
                 transcript_segments.append(
                     {
