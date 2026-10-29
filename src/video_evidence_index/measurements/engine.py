@@ -9,6 +9,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+from video_evidence_index.errors import MeasurementError
 from video_evidence_index.measurements.appearance import (
     DEFAULT_BLACK_LUMA_THRESHOLD,
     DEFAULT_DOMINANT_COLOR_LEVELS,
@@ -22,16 +23,13 @@ from video_evidence_index.measurements.cuts import (
     DEFAULT_FADE_WINDOW_SECONDS,
     DEFAULT_FRAME_DIFF_THRESHOLD,
     DEFAULT_MIN_EVENT_GAP_SECONDS,
-    MEASUREMENT_VERSION,
     _mean_abs_diff,
-    _to_gray,
     build_shot_measurements,
     dissolve_event_from_window,
-    hard_cut_events,
     shot_boundaries_from_events,
 )
-from video_evidence_index.measurements.keyframes import KeyframeMeasurer
 from video_evidence_index.measurements.frame_source import FrameSource
+from video_evidence_index.measurements.keyframes import KeyframeMeasurer
 from video_evidence_index.measurements.motion import (
     DEFAULT_STATIC_THRESHOLD,
     DEFAULT_WINDOW_SECONDS,
@@ -50,7 +48,7 @@ from video_evidence_index.models.base import Confidence, DeterministicProvenance
 from video_evidence_index.utils import media
 
 
-ENGINE_VERSION = "1.0.0"
+ENGINE_VERSION = "1.1.0"
 DEFAULT_ANALYSIS_WIDTH = 480
 DEFAULT_MOTION_FPS = 5.0
 DEFAULT_DENSIFY_WINDOW_SECONDS = 0.5
@@ -63,8 +61,12 @@ class FastMeasurementEngine:
 
     The engine consumes a :class:`~video_evidence_index.measurements.frame_source.FrameSource`
     (single ffmpeg decode pass with optional downscaling) and emits shot, motion, appearance,
-    saliency, audio and keyframe measurements. Heavy signals (optical flow, saliency) run at
-    reduced rates with densified sampling around cut candidates.
+    saliency, audio and keyframe measurements.
+
+    The frame loop keeps a cheap full-frame-rate path (grayscale conversion, mean absolute
+    difference, fade window bookkeeping and hard-cut candidate detection) and runs the
+    expensive analysis (spectral residual saliency, appearance statistics and optical flow) only
+    on the base sampling cadence or inside the densify window around detected cut candidates.
     """
 
     def __init__(self, params: dict[str, Any] | None = None) -> None:
@@ -121,8 +123,9 @@ class FastMeasurementEngine:
             "engine_total_s": time.perf_counter() - started,
             "probe_s": float(frame_signals.get("probe_s") or 0.0),
             "audio_s": audio_seconds,
-            "decode_s": float(frame_signals.get("decode_s") or 0.0),
-            "cuts_s": float(frame_signals.get("cuts_s") or 0.0),
+            "decode_read_s": float(frame_signals.get("decode_read_s") or 0.0),
+            "analyze_cheap_s": float(frame_signals.get("analyze_cheap_s") or 0.0),
+            "analyze_heavy_s": float(frame_signals.get("analyze_heavy_s") or 0.0),
             "motion_s": float(frame_signals.get("motion_s") or 0.0),
             "appearance_s": float(frame_signals.get("appearance_s") or 0.0),
             "saliency_s": float(frame_signals.get("saliency_s") or 0.0),
@@ -143,7 +146,7 @@ class FastMeasurementEngine:
             Probe details with duration, dimensions, fps and codec fields.
 
         Raises:
-            MeasurementError: If probing fails.
+            MeasurementError: If probing the source video fails.
         """
         ingest = context.get("ingest")
         if ingest is not None and hasattr(ingest, "duration_seconds"):
@@ -159,7 +162,7 @@ class FastMeasurementEngine:
             }
         try:
             return media.probe_video(video_path)
-        except Exception as exc:  # pragma: no cover - defensive
+        except Exception as exc:
             raise MeasurementError(f"FastMeasurementEngine probe failed for {video_path}: {exc}") from exc
 
     @staticmethod
@@ -253,7 +256,7 @@ class FastMeasurementEngine:
 
         Args:
             video_path: Local filesystem path to the source video.
-            context: Optional pipeline context carrying artifacts.
+            context: Optional pipeline context carrying artifacts and configuration.
             merged: Effective measurement parameters after context overrides.
             video_id: Identifier of the video being measured.
             width: Source frame width in pixels.
@@ -280,7 +283,7 @@ class FastMeasurementEngine:
 
         frame_duration = 1.0 / fps if fps > 0.0 else 1.0 / DEFAULT_FRAME_DURATION_SECONDS
         frames_per_window = max(2, int(round(fade_window_seconds * fps))) if fps > 0.0 else 5
-        started = time.perf_counter()
+        base_interval_seconds = 1.0 / motion_fps if motion_fps > 0.0 else 1.0 / DEFAULT_FRAME_DURATION_SECONDS
         source = FrameSource(video_path, width, height, fps, analysis_width=analysis_width, frame_interval=1)
         events: list[dict[str, Any]] = []
         candidates: list[dict[str, Any]] = []
@@ -295,22 +298,25 @@ class FastMeasurementEngine:
         frame_index = 0
         prev_pair: tuple[float, np.ndarray] | None = None
         prev_gray: np.ndarray | None = None
-        cuts_seconds = 0.0
+        next_heavy_sample_time = 0.0
         motion_seconds = 0.0
         appearance_seconds = 0.0
         saliency_seconds = 0.0
+        keyframe_seconds = 0.0
+        decode_read_seconds = 0.0
+        analyze_cheap_seconds = 0.0
+        analyze_heavy_seconds = 0.0
         try:
             frames_iter = source.frames()
             current = next(frames_iter, None)
-            loop_started = time.perf_counter()
             while current is not None:
                 timestamp, frame = current
+                phase_started = time.perf_counter()
                 gray = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY) if frame.ndim == 3 and frame.shape[2] >= 3 else frame
+                run_heavy = False
                 if prev_pair is not None:
                     prev_timestamp, prev_frame = prev_pair
                     difference = _mean_abs_diff(prev_frame, frame)
-                    luma_mean = float(np.mean(gray)) if gray.size else 0.0
-                    luma_std = float(np.std(gray)) if gray.size else 0.0
                     fade_window.append((prev_timestamp, float(timestamp), prev_frame, frame))
                     if len(fade_window) > frames_per_window:
                         fade_window.pop(0)
@@ -321,31 +327,18 @@ class FastMeasurementEngine:
                     if difference > frame_diff_threshold:
                         candidates.append({"timestamp": float(timestamp), "diff": float(difference)})
                         events.append({"kind": "cut", "start": float(timestamp), "end": float(timestamp)})
+                    in_densify = any(abs(float(timestamp) - float(candidate["timestamp"])) <= densify_window_seconds for candidate in candidates)
+                    if in_densify or float(timestamp) >= motion_next_sample_time:
+                        motion_window_frames.append((float(timestamp), gray))
+                        motion_next_sample_time = float(timestamp) + base_interval_seconds
+                    run_heavy = in_densify or float(timestamp) >= next_heavy_sample_time
+                analyze_cheap_seconds += time.perf_counter() - phase_started
 
-                    frozen = prev_gray is not None and frame_is_frozen(prev_gray, gray, difference, frozen_diff_threshold)
-                    sample = {
-                        "start": float(timestamp),
-                        "end": float(min(float(timestamp) + frame_duration, duration_seconds)),
-                        "brightness_mean": luma_mean,
-                        "contrast": luma_std,
-                        "saturation_mean": float(np.mean(cv2.cvtColor(frame, cv2.COLOR_RGB2HSV)[:, :, 1])) / 255.0 if frame.size else 0.0,
-                        "sharpness_laplacian_variance": float(cv2.Laplacian(gray, cv2.CV_64F).var()) if gray.size else 0.0,
-                        "dominant_color": _dominant_color_hex(frame, color_levels),
-                        "black_frame": bool(luma_mean < black_threshold),
-                        "frozen_frame": bool(frozen),
-                        "frame_index": frame_index,
-                    }
-                    appearance_started = time.perf_counter()
-                    appearance_measurements.append(
-                        appearance_measurement_from_sample(
-                            video_id=video_id,
-                            sample=sample,
-                            measurement_index=len(appearance_measurements) + 1,
-                            params={"frame_interval": int(merged.get("frame_interval") or 1), "black_luma_threshold": black_threshold},
-                        )
-                    )
-                    appearance_seconds += time.perf_counter() - appearance_started
-
+                if run_heavy:
+                    phase_started = time.perf_counter()
+                    next_heavy_sample_time = float(timestamp) + base_interval_seconds
+                    luma_mean = float(np.mean(gray)) if gray.size else 0.0
+                    luma_std = float(np.std(gray)) if gray.size else 0.0
                     saliency_started = time.perf_counter()
                     saliency_map = _spectral_residual(gray) if luma_std >= 1.0 else np.zeros((0, 0), dtype=np.float32)
                     max_saliency = float(np.max(saliency_map)) if saliency_map.size else 0.0
@@ -376,13 +369,29 @@ class FastMeasurementEngine:
                             )
                         )
 
-                    in_densify = any(abs(float(timestamp) - float(candidate["timestamp"])) <= densify_window_seconds for candidate in candidates)
-                    motion_started = time.perf_counter()
-                    if in_densify or float(timestamp) >= motion_next_sample_time:
-                        motion_window_frames.append((float(timestamp), gray))
-                        motion_next_sample_time = float(timestamp) + 1.0 / motion_fps
-                    motion_seconds += time.perf_counter() - motion_started
+                    appearance_started = time.perf_counter()
+                    appearance_measurements.append(
+                        appearance_measurement_from_sample(
+                            video_id=video_id,
+                            sample={
+                                "start": float(timestamp),
+                                "end": float(min(float(timestamp) + frame_duration, duration_seconds)),
+                                "brightness_mean": luma_mean,
+                                "contrast": luma_std,
+                                "saturation_mean": float(np.mean(cv2.cvtColor(frame, cv2.COLOR_RGB2HSV)[:, :, 1])) / 255.0 if frame.size else 0.0,
+                                "sharpness_laplacian_variance": float(cv2.Laplacian(gray, cv2.CV_64F).var()) if gray.size else 0.0,
+                                "dominant_color": _dominant_color_hex(frame, color_levels),
+                                "black_frame": bool(luma_mean < black_threshold),
+                                "frozen_frame": bool(prev_gray is not None and frame_is_frozen(prev_gray, gray, difference, frozen_diff_threshold)),
+                                "frame_index": frame_index,
+                            },
+                            measurement_index=len(appearance_measurements) + 1,
+                            params={"frame_interval": int(merged.get("frame_interval") or 1), "black_luma_threshold": black_threshold},
+                        )
+                    )
+                    appearance_seconds += time.perf_counter() - appearance_started
 
+                    motion_started = time.perf_counter()
                     if motion_window_frames and float(timestamp) >= motion_window_start + motion_window_seconds - 1e-9:
                         motion_measurements.append(
                             self._motion_measurement(
@@ -396,15 +405,20 @@ class FastMeasurementEngine:
                         motion_index += 1
                         motion_window_start = min(motion_window_start + motion_window_seconds, duration_seconds)
                         motion_window_frames = []
+                    motion_seconds += time.perf_counter() - motion_started
+
+                    analyze_heavy_seconds += time.perf_counter() - phase_started
+
                 prev_pair = (float(timestamp), frame)
                 prev_gray = gray
                 frame_index += 1
+                fetch_started = time.perf_counter()
                 current = next(frames_iter, None)
+                decode_read_seconds += time.perf_counter() - fetch_started
             if motion_window_frames and motion_window_frames[0][0] < duration_seconds:
                 motion_measurements.append(
                     self._motion_measurement(motion_window_start, motion_window_frames, static_threshold, motion_window_seconds, motion_index)
                 )
-            decode_seconds = time.perf_counter() - loop_started
         finally:
             source.close()
 
@@ -420,12 +434,14 @@ class FastMeasurementEngine:
         )
         boundaries = shot_boundaries_from_events(events, duration_seconds) if events else [(0.0, duration_seconds)]
         salient_timestamps = self._top_salient_timestamps(saliency_measurements, saliency_threshold, DEFAULT_SALIENCY_EVENT_LIMIT)
+        keyframe_started = time.perf_counter()
         keyframe_measurements = KeyframeMeasurer(artifacts_dir=str(context.get("artifacts_dir") or "")).measure(
             video_path,
             context,
             boundaries=boundaries,
             salient_timestamps=salient_timestamps,
         )
+        keyframe_seconds = time.perf_counter() - keyframe_started
 
         return {
             "events": events,
@@ -436,12 +452,14 @@ class FastMeasurementEngine:
             "audio_measurements": [],
             "keyframe_measurements": keyframe_measurements,
             "probe_s": 0.0,
-            "decode_s": decode_seconds,
+            "decode_read_s": decode_read_seconds,
+            "analyze_cheap_s": analyze_cheap_seconds,
+            "analyze_heavy_s": analyze_heavy_seconds,
             "cuts_s": 0.0,
             "motion_s": motion_seconds,
             "appearance_s": appearance_seconds,
             "saliency_s": saliency_seconds,
-            "keyframe_s": 0.0,
+            "keyframe_s": keyframe_seconds,
         }
 
     def _motion_measurement(
@@ -487,12 +505,12 @@ class FastMeasurementEngine:
                 "window_seconds": window_seconds,
             },
             confidence=Confidence(score=1.0, rationale="deterministic/exact"),
-            provenance={
-                "type": "deterministic",
-                "algorithm": "opencv_optical_flow",
-                "version": f"opencv-{cv2.__version__}",
-                "params": {"flow_algorithm": "farneback", "window_seconds": window_seconds},
-            },
+            provenance=DeterministicProvenance(
+                type="deterministic",
+                algorithm="opencv_optical_flow",
+                version=f"opencv-{cv2.__version__}",
+                params={"flow_algorithm": "farneback", "window_seconds": window_seconds},
+            ),
             exact=True,
         )
 

@@ -13,11 +13,12 @@ from video_evidence_index.utils import media
 
 DEFAULT_WINDOW_SECONDS = 1.0
 DEFAULT_STATIC_THRESHOLD = 0.05
-FLOW_PYRAMIDS = 3
-FLOW_WINSIZE = 21
-FLOW_ITERATIONS = 20
-FLOW_POLY_N = 3
-FLOW_POLY_SIGMA = 1.0
+FLOW_PYRAMIDS = 2
+FLOW_WINSIZE = 15
+FLOW_ITERATIONS = 2
+FLOW_MAX_WIDTH = 320
+FLOW_POLY_N = 6
+FLOW_POLY_SIGMA = 2.0
 FLOW_FLAGS = 0
 FROZEN_FLOW_EPSILON = 0.25
 NEGLIGIBLE_FLOW_EPSILON = 1e-6
@@ -40,6 +41,27 @@ def _to_gray(frame: np.ndarray) -> np.ndarray:
     return frame
 
 
+def _flow_gray(gray: np.ndarray, max_width: int = FLOW_MAX_WIDTH) -> np.ndarray:
+    """Resize a grayscale frame to a bounded width for fast optical flow computation.
+
+    Args:
+        gray: Grayscale frame array of shape ``(height, width)`` with uint8 values.
+        max_width: Maximum frame width in pixels; wider frames are downscaled.
+
+    Returns:
+        The grayscale frame, resized when wider than ``max_width``.
+    """
+    if gray is None or gray.size == 0:
+        return gray
+    height = int(gray.shape[0])
+    width = int(gray.shape[1])
+    if width > max_width:
+        scale = max_width / width
+        new_height = max(2, int(round(height * scale)))
+        return cv2.resize(gray, (max_width, new_height), interpolation=cv2.INTER_LINEAR)
+    return gray
+
+
 def _compute_flow(from_gray: np.ndarray, to_gray: np.ndarray) -> np.ndarray:
     """Compute dense Farneback optical flow between two grayscale frames.
 
@@ -50,6 +72,8 @@ def _compute_flow(from_gray: np.ndarray, to_gray: np.ndarray) -> np.ndarray:
     Returns:
         The ``(height, width, 2)`` float32 flow array.
     """
+    from_gray = _flow_gray(from_gray)
+    to_gray = _flow_gray(to_gray)
     flow = np.zeros((from_gray.shape[0], from_gray.shape[1], 2), dtype=np.float32)
     cv2.calcOpticalFlowFarneback(
         from_gray,

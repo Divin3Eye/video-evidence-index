@@ -20,6 +20,7 @@ if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
 from video_evidence_index.measurements.cuts import events_from_measurements  # noqa: E402
+from video_evidence_index.measurements.engine import FastMeasurementEngine  # noqa: E402
 from video_evidence_index.pipeline.context import MeasurementResult  # noqa: E402
 from video_evidence_index.pipeline.stages.base import Stage  # noqa: E402
 from video_evidence_index.pipeline.stages.features import FeatureExtractionStage  # noqa: E402
@@ -41,7 +42,7 @@ def _stage_registry() -> list[tuple[str, Stage]]:
     """
     return [
         ("ingest", IngestStage()),
-        ("measure", MeasurementStage()),
+        ("measure", MeasurementStage(engine=FastMeasurementEngine())),
         ("features", FeatureExtractionStage()),
         ("fusion", FusionStage()),
         ("validate", ValidationStage()),
