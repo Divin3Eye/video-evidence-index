@@ -1,0 +1,39 @@
+{
+  "video_path": "/workspace/vei-test/clip01/clip01.mp4",
+  "status": "ready",
+  "duration_seconds": 30.234567,
+  "stage_timings_seconds": {
+    "ingest": 0.6097752250007034,
+    "measure": 14.333615314000781,
+    "features": 1.5708017880006082,
+    "fusion": 0.0005603330009762431,
+    "validate": 0.08145648299978347,
+    "store": 0.006652235999354161
+  },
+  "measure_timings_seconds": {
+    "engine_total_s": 14.331759065998995,
+    "probe_s": 0.0,
+    "audio_s": 2.7006865429993923,
+    "decode_read_s": 0.48161199800779286,
+    "analyze_cheap_s": 6.8048381070111645,
+    "analyze_heavy_s": 2.6904839140152035,
+    "motion_s": 1.439630220980689,
+    "appearance_s": 0.5332223259865714,
+    "saliency_s": 0.6115172079935292,
+    "keyframe_s": 4.152467125999465
+  },
+  "detected_cut_starts_seconds": [
+    8.948452747252748,
+    20.62194871794872,
+    21.432096703296704,
+    22.68414358974359
+  ],
+  "expected_cuts_seconds": [
+    8.95,
+    20.62,
+    21.43,
+    22.68
+  ],
+  "missing_cuts_seconds": [],
+  "failures": []
+}

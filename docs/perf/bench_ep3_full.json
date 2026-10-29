@@ -1,0 +1,49 @@
+{
+  "video_path": "/workspace/yt-shorts/ep3/deliver/ep3_short.mp4",
+  "status": "ready",
+  "duration_seconds": 34.466667,
+  "stage_timings_seconds": {
+    "ingest": 0.3918750339998951,
+    "measure": 51.40415579200089,
+    "features": 1.7021970049991069,
+    "fusion": 0.0005328770002961392,
+    "validate": 0.10661206999975548,
+    "store": 0.013989057999424404
+  },
+  "measure_timings_seconds": {
+    "engine_total_s": 51.401431240999955,
+    "probe_s": 0.0,
+    "audio_s": 2.7820891510000365,
+    "decode_read_s": 1.2783977549825067,
+    "analyze_cheap_s": 27.158254485972066,
+    "analyze_heavy_s": 19.378314331001093,
+    "motion_s": 7.059522063991608,
+    "appearance_s": 7.5375790130001405,
+    "saliency_s": 4.4451587940075115,
+    "keyframe_s": 3.4130966370012175
+  },
+  "detected_cut_starts_seconds": [
+    2.5,
+    4.5,
+    9.466666666666667,
+    13.166666666666666,
+    15.066666666666666,
+    17.8,
+    20.333333333333332,
+    23.133333333333333,
+    30.433333333333334
+  ],
+  "expected_cuts_seconds": [
+    2.5,
+    4.5,
+    9.467,
+    13.167,
+    15.067,
+    17.8,
+    20.333,
+    23.133,
+    30.433
+  ],
+  "missing_cuts_seconds": [],
+  "failures": []
+}
