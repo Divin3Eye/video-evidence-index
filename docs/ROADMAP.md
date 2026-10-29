@@ -87,3 +87,16 @@ emits no invented evidence.
   measurement runner; no algorithm bodies yet.
 - Next increments: implement deterministic measurement algorithms and the AI
   interpretation execution above the measurement layer.
+
+## Increment 11 — Deterministic detector verification tests
+
+- Added `tests/test_measurements_detection.py` with ffmpeg-generated synthetic
+  fixtures for hard cuts, silence+tone audio, black frames, and static vs moving
+  motion; detectors are exercised end to end over the generated media.
+- Updated `tests/test_e2e.py` to pin the `2.0.0` schema version and assert the
+  full pipeline emits a non-empty deterministic measurement set.
+
+**Real vs stubbed in this increment:**
+
+- Real: ffmpeg fixture generation, deterministic detector execution, assertions.
+- Pending: production cut-tuning iterations and AI interpretation execution.

@@ -18,6 +18,9 @@ def test_e2e_pipeline_produces_valid_index(generated_video: Path, tmp_path: Path
 
     index = context["index"]
     assert isinstance(index, VideoIndex)
+    assert index.schema_version == "2.0.0"
+    assert index.videos[0].measurements
+
     errors = validate_index(index.model_dump(mode="json", exclude_none=True))
     assert errors == []
 
