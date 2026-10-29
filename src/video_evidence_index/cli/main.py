@@ -4,9 +4,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from collections.abc import Sequence
 from typing import Any
 
+from video_evidence_index.edit import (
+    DEFAULT_PLANNER_MODEL,
+    EditPlanError,
+    generate_edit_plan,
+)
 from video_evidence_index.pipeline.orchestrator import EndToEndOrchestrator
 
 
@@ -78,6 +84,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="Skip the AI interpretation stage (writes empty interpretations for speed benchmarks).",
     )
+    edit_parser = subparsers.add_parser("edit", help="Generate a VCE edit plan from a VEI index and music.")
+    edit_parser.add_argument("--index", required=True, help="Path to the VEI index JSON.")
+    edit_parser.add_argument("--video", required=True, help="Path to the source video.")
+    edit_parser.add_argument("--music", required=True, help="Path to the music track.")
+    edit_parser.add_argument("--brief", required=True, help="Path to the style brief.")
+    edit_parser.add_argument("--schema", required=True, help="Path to the VCE edit-plan JSON schema.")
+    edit_parser.add_argument("--out", required=True, help="Destination plan JSON path.")
+    edit_parser.add_argument("--duration", required=True, type=float, help="Target edit duration in seconds.")
+    edit_parser.add_argument("--beats", default=None, help="Optional precomputed beats JSON sidecar.")
+    edit_parser.add_argument("--understanding", default=None, help="Optional understanding markdown path.")
+    edit_parser.add_argument("--keyframes-sheet", default=None, help="Optional keyframe contact-sheet image.")
+    edit_parser.add_argument("--validate-vce", default=None, help="Optional path to the vce executable.")
+    edit_parser.add_argument(
+        "--model",
+        default=DEFAULT_PLANNER_MODEL,
+        help=f"Planner model (default: {DEFAULT_PLANNER_MODEL}).",
+    )
     args = parser.parse_args(argv)
     if args.command == "process":
         result = process_video(args.video_path, out_dir=str(args.out), interpret_enabled=not args.no_interpret)
@@ -95,6 +118,27 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         )
         return 0 if result["status"] == "ready" else 1
+    if args.command == "edit":
+        try:
+            summary = generate_edit_plan(
+                index_path=args.index,
+                video_path=args.video,
+                music_path=args.music,
+                brief_path=args.brief,
+                schema_path=args.schema,
+                out_path=args.out,
+                duration=args.duration,
+                beats_path=args.beats,
+                understanding_path=args.understanding,
+                keyframes_sheet=args.keyframes_sheet,
+                validate_vce=args.validate_vce,
+                model=args.model,
+            )
+        except EditPlanError as exc:
+            print(f"edit failed: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(summary, indent=2))
+        return 0
     return 2
 
 

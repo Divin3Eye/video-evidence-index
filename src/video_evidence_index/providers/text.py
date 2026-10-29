@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from video_evidence_index.providers.base import ProviderUnavailableError, TextProvider
 from video_evidence_index.providers.vision import (
-    OPENCODE_TEXT_MODEL,
-    OPCODE_CLI_BIN,
     OPCODE_VISION_TIMEOUT_SECONDS,
+    OPENCODE_TEXT_MODEL,
     _run_opencode_cli,
 )
 
@@ -26,7 +25,7 @@ class OpenCodeTextProvider(TextProvider):
         """Configure the OpenCode-backed text provider.
 
         Args:
-            model: Text model identifier; defaults to ``opencode/flint-40b-free``.
+            model: Text model identifier; defaults to ``opencode/deepseek-v4.1-flash-free``.
             timeout_seconds: Maximum seconds to wait for the opencode CLI call.
         """
         self.model = model or self.DEFAULT_MODEL
@@ -44,7 +43,7 @@ class OpenCodeTextProvider(TextProvider):
         Raises:
             ProviderUnavailableError: If the opencode CLI is unavailable.
         """
-        return _run_opencode_cli(self.model, prompt, None)
+        return _run_opencode_cli(self.model, prompt, None, timeout_seconds=self.timeout_seconds)
 
 
 class StubTextProvider(TextProvider):
@@ -92,8 +91,8 @@ def create_text_provider(name: str | None = None, model: str | None = None) -> T
 
 
 __all__ = [
-    "OpenCodeTextProvider",
     "STUB_TEXT_MODEL",
+    "OpenCodeTextProvider",
     "StubTextProvider",
     "create_text_provider",
 ]

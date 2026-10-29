@@ -16,26 +16,35 @@ from typing import Any
 
 from video_evidence_index.models.base import FrameAnalysis, Provenance
 from video_evidence_index.providers.base import ProviderUnavailableError, VisionProvider
-from video_evidence_index.utils import jsonutil
-from video_evidence_index.utils.jsonutil import VISUAL_PROMPT_VERSION, build_visual_prompt, parse_visual_content
+from video_evidence_index.utils.jsonutil import (
+    VISUAL_PROMPT_VERSION,
+    build_visual_prompt,
+    parse_visual_content,
+)
 
 STUB_VISION_MODEL = "stub"
 STUB_VISION_VERSION = "1.0"
 STUB_VISION_DESCRIPTION = "visual analysis unavailable"
 
 OPENCODE_VISION_MODEL = "opencode/nemotron-3.5-super-vl-free"
-OPENCODE_TEXT_MODEL = "opencode/flint-40b-free"
+OPENCODE_TEXT_MODEL = "opencode/deepseek-v4.1-flash-free"
 OPCODE_CLI_BIN = "opencode"
 OPCODE_VISION_TIMEOUT_SECONDS = 180.0
 
 
-def _run_opencode_cli(model: str, prompt: str, image_path: str | Path | None) -> str:
+def _run_opencode_cli(
+    model: str,
+    prompt: str,
+    image_path: str | Path | None,
+    timeout_seconds: float = OPCODE_VISION_TIMEOUT_SECONDS,
+) -> str:
     """Run the ``opencode`` CLI for ``model`` and return its stdout text.
 
     Args:
         model: Model identifier in ``<provider>/<model>`` form.
         prompt: The grounded prompt text.
         image_path: Optional image file to attach; ``None`` sends a text-only prompt.
+        timeout_seconds: Maximum seconds to wait for the CLI call.
 
     Returns:
         The raw stdout completion text.
@@ -54,7 +63,7 @@ def _run_opencode_cli(model: str, prompt: str, image_path: str | Path | None) ->
             command,
             capture_output=True,
             text=True,
-            timeout=OPCODE_VISION_TIMEOUT_SECONDS,
+            timeout=timeout_seconds,
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
@@ -179,10 +188,6 @@ class OpenCodeCliVisionProvider(VisionProvider):
             frame_path = Path(temp_dir) / "frame.jpg"
             frame_path.write_bytes(frame)
             return _run_opencode_cli(self.model, self.build_prompt(), frame_path)
-
-
-class OpenCodeVisionProvider(OpenCodeCliVisionProvider):
-    """Backwards-compatible alias for the OpenCode CLI-backed vision provider."""
 
 
 class QwenVisionProvider(VisionProvider):
@@ -322,13 +327,13 @@ OpenCodeVisionProvider = OpenCodeCliVisionProvider
 
 
 __all__ = [
-    "OpenCodeCliVisionProvider",
-    "OpenCodeVisionProvider",
     "OPCODE_CLI_BIN",
     "OPCODE_VISION_TIMEOUT_SECONDS",
-    "QwenVisionProvider",
     "STUB_VISION_DESCRIPTION",
     "STUB_VISION_MODEL",
     "STUB_VISION_VERSION",
+    "OpenCodeCliVisionProvider",
+    "OpenCodeVisionProvider",
+    "QwenVisionProvider",
     "create_vision_provider",
 ]
