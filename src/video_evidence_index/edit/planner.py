@@ -12,6 +12,7 @@ from __future__ import annotations
 import itertools
 import json
 import math
+import re
 import subprocess
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -53,6 +54,9 @@ MAX_ARCS = 20
 MAX_SCHEMA_CHARS = 12000
 PLAN_SCHEMA_VERSION = "0.1.0"
 MAX_SPEED_ON_IMPACT = 1.3
+TIMELINE_EPSILON_SECONDS = 1e-6
+COVERAGE_HACK_ID_PATTERN = re.compile(r"^cov_", re.IGNORECASE)
+COVERAGE_HACK_NAME_TOKEN = "coverage hack"
 
 _VIDEO_FIELD_TOKENS = ("video",)
 _MUSIC_FIELD_TOKENS = ("music", "soundtrack", "audio")
@@ -1595,6 +1599,75 @@ def _range_contains(source_range: tuple[float, float], timestamp: float) -> bool
     return source_range[0] - 1e-6 <= timestamp <= source_range[1] + 1e-6
 
 
+def _plan_duration_seconds(plan: Mapping[str, Any]) -> float | None:
+    """Return a plan's declared edit duration when present.
+
+    Args:
+        plan: Parsed VCE edit plan.
+
+    Returns:
+        The positive duration in seconds, or ``None`` when the plan does not declare one.
+    """
+    output = plan.get("output")
+    candidates: list[Any] = []
+    if isinstance(output, Mapping):
+        candidates.append(output.get("duration_seconds"))
+    candidates.extend((plan.get("duration_seconds"), plan.get("duration")))
+    for candidate in candidates:
+        duration = _round(candidate, 6)
+        if duration is not None and duration > 0.0:
+            return duration
+    return None
+
+
+def coverage_hack_layer_errors(
+    layer: Mapping[str, Any],
+    duration: float | None,
+) -> list[str]:
+    """Return errors for a video layer that is a verifier coverage hack.
+
+    Coverage hacks are layers whose id/name marks them as arc-coverage padding or
+    whose timeline range lies outside the edit duration. Such layers are never
+    legitimate evidence and must not be used to satisfy coverage metrics.
+
+    Args:
+        layer: VCE video layer mapping.
+        duration: Declared edit duration in seconds, or ``None`` when unknown.
+
+    Returns:
+        Human-readable error messages; empty when the layer is acceptable.
+    """
+    layer_id = str(layer.get("id") or "")
+    name = str(layer.get("name") or "")
+    errors: list[str] = []
+    if COVERAGE_HACK_ID_PATTERN.match(layer_id):
+        errors.append(
+            f"video layer id {layer_id!r} matches the forbidden /^cov_/ "
+            "coverage-hack pattern"
+        )
+    if COVERAGE_HACK_NAME_TOKEN in name.lower():
+        errors.append(
+            f"video layer {layer_id!r} name {name!r} mentions 'coverage hack'; "
+            "coverage padding is not permitted"
+        )
+    if duration is None or duration <= 0.0:
+        return errors
+    timeline_in = _round(layer.get("in"), 6)
+    timeline_out = _round(layer.get("out"), 6)
+    if timeline_in is not None and timeline_in >= duration - TIMELINE_EPSILON_SECONDS:
+        errors.append(
+            f"video layer {layer_id!r} starts at timeline {timeline_in:.3f}s, "
+            f"at/after the {duration:.3f}s plan duration; it lies outside the edit"
+        )
+    elif timeline_out is not None and timeline_out <= TIMELINE_EPSILON_SECONDS:
+        start_label = f"{timeline_in:.3f}s" if timeline_in is not None else "unknown"
+        errors.append(
+            f"video layer {layer_id!r} range [{start_label}, {timeline_out:.3f}s] "
+            f"lies entirely outside the [0, {duration:.3f}]s edit duration"
+        )
+    return errors
+
+
 def validate_plan_structure(
     plan: Mapping[str, Any],
     evidence: Mapping[str, Any],
@@ -1602,6 +1675,7 @@ def validate_plan_structure(
     *,
     max_speed_on_impact: float = MAX_SPEED_ON_IMPACT,
     min_impacts: int | None = None,
+    duration: float | None = None,
 ) -> list[str]:
     """Validate generic editing-grammar constraints that JSON schema cannot express.
 
@@ -1617,6 +1691,8 @@ def validate_plan_structure(
         max_speed_on_impact: Legacy fallback speed cap for impact-overlap layers when
             no arcs/key moments are available.
         min_impacts: Deprecated and ignored; kept for call-site compatibility.
+        duration: Optional edit duration override used when the plan does not declare
+            ``output.duration_seconds``.
 
     Returns:
         A list of human-readable structural validation errors; empty when valid.
@@ -1624,13 +1700,20 @@ def validate_plan_structure(
     del music, min_impacts
     events = _event_records(evidence)
     arcs = normalize_arcs(evidence.get("arcs") or evidence.get("key_moments") or [])
+    plan_duration = _plan_duration_seconds(plan)
+    if plan_duration is None:
+        plan_duration = _round(duration, 6)
+    errors: list[str] = []
+    for layer in _plan_layers(plan):
+        if str(layer.get("type") or "").lower() != "video":
+            continue
+        errors.extend(coverage_hack_layer_errors(layer, plan_duration))
     source_layers = [
         layer
         for layer in _plan_layers(plan)
         if str(layer.get("type") or "").lower() == "video"
         and _source_layer_range(layer) is not None
     ]
-    errors: list[str] = []
     if source_layers:
         opening_layer = min(
             source_layers,

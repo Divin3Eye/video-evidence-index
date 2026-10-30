@@ -23,6 +23,8 @@ from video_evidence_index.edit.moments import (
 )
 from video_evidence_index.edit.planner import (
     MAX_SPEED_ON_IMPACT,
+    TIMELINE_EPSILON_SECONDS,
+    coverage_hack_layer_errors,
     validate_plan_structure,
 )
 from video_evidence_index.edit.song import (
@@ -506,6 +508,16 @@ class EditToolbox:
             raise ToolError("src_in and at must be non-negative")
         if source_out <= source_in:
             raise ToolError("src_out must be greater than src_in")
+        if name is not None and "coverage hack" in name.lower():
+            raise ToolError(
+                f"layer name {name!r} mentions 'coverage hack'; coverage padding is "
+                "not permitted"
+            )
+        if self.duration > 0.0 and timeline_in >= self.duration - TIMELINE_EPSILON_SECONDS:
+            raise ToolError(
+                f"timeline in {timeline_in:.3f}s is at/after the {self.duration:.3f}s "
+                "target duration; the layer would lie outside the edit"
+            )
         if self.source_duration > 0.0 and source_out > self.source_duration + self.frame_seconds:
             raise ToolError(
                 f"src_out {source_out:.3f}s exceeds source duration {self.source_duration:.3f}s"
@@ -1114,6 +1126,19 @@ class EditToolbox:
             return
         self.set_music_window()
 
+    def _reject_coverage_hack_layers(self) -> None:
+        """Reject coverage-hack video layers before a plan is emitted.
+
+        Raises:
+            ToolError: If any video layer is named/id'd as coverage padding or its
+                timeline range lies outside the edit duration.
+        """
+        errors: list[str] = []
+        for layer in self.video_layers:
+            errors.extend(coverage_hack_layer_errors(layer, self.duration))
+        if errors:
+            raise ToolError("; ".join(errors))
+
     def render_preview(self, render_path: str | None = None) -> dict[str, Any]:
         """Validate the current plan; expensive rendering is intentionally stubbed.
 
@@ -1210,7 +1235,11 @@ class EditToolbox:
 
         Returns:
             A schema-shaped plan with video/music assets and deterministic output settings.
+
+        Raises:
+            ToolError: If any video layer is a forbidden coverage hack.
         """
+        self._reject_coverage_hack_layers()
         self._ensure_music_layer()
         assets = [
             {

@@ -6,8 +6,10 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from video_evidence_index.edit.agent import AgentEditPlanner, build_agent_prompt
-from video_evidence_index.edit.tools import EditToolbox
+from video_evidence_index.edit.tools import EditToolbox, ToolError
 
 
 class FakeTextProvider:
@@ -258,3 +260,29 @@ def test_toolbox_shifts_arc_payoff_to_beat_without_trimming(tmp_path: Path) -> N
     report = toolbox.dispatch("verify", {})
     assert report["metrics"]["arcs_complete"] is True
     assert report["metrics"]["no_cuts_inside_arcs"] is True
+
+
+def test_toolbox_refuses_coverage_hack_layers(tmp_path: Path) -> None:
+    toolbox = _toolbox(tmp_path)
+    toolbox.layers.append(
+        {
+            "id": "cov_all_arcs",
+            "name": "Coverage hack all arcs",
+            "type": "video",
+            "asset_id": "clip01",
+            "in": 60.0,
+            "out": 200.0,
+            "z_order": 10,
+            "source_in": 0.1,
+            "source_out": 0.8,
+            "speed": 1.0,
+        }
+    )
+    with pytest.raises(ToolError, match=r"/\^cov_/"):
+        toolbox.build_plan()
+
+    rejected = toolbox.dispatch(
+        "add_cut",
+        {"src_in": 0.1, "src_out": 0.8, "at": 0.0, "name": "coverage hack"},
+    )
+    assert "coverage hack" in rejected["error"]

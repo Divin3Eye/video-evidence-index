@@ -297,6 +297,26 @@ def test_validate_plan_structure_rejects_fast_opening_clip() -> None:
     assert any("opening clip" in error and "<=1.0x" in error for error in errors)
 
 
+def test_validate_plan_structure_rejects_coverage_hack_layers_outside_duration() -> None:
+    evidence = {"arcs": [_arc(4.2, 4.9, 5.3)]}
+    hack = _video_layer("cov_all_arcs", 4.1, 5.4)
+    hack["name"] = "Coverage hack all arcs"
+    hack["in"] = 60.0
+    hack["out"] = 200.0
+    plan = {"output": {"duration_seconds": 60.0}, "layers": [hack]}
+
+    errors = validate_plan_structure(plan, evidence)
+    assert any("/^cov_/" in error for error in errors)
+    assert any("coverage hack" in error.lower() for error in errors)
+    assert any("outside the edit" in error for error in errors)
+
+    normal = {
+        "output": {"duration_seconds": 60.0},
+        "layers": [_video_layer("moment_one", 4.1, 5.4)],
+    }
+    assert validate_plan_structure(normal, evidence) == []
+
+
 def test_planner_prompt_includes_arcs_and_editing_grammar() -> None:
     prompt = planner_module.build_planner_prompt(
         {
