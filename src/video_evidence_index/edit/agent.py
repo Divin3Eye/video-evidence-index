@@ -19,7 +19,7 @@ from video_evidence_index.edit.tools import EditToolbox
 from video_evidence_index.providers.base import TextProvider
 from video_evidence_index.utils.jsonutil import extract_json_object, strip_code_fences
 
-DEFAULT_MAX_AGENT_STEPS = 32
+DEFAULT_MAX_AGENT_STEPS = 20
 
 TOOL_SPECS: tuple[dict[str, Any], ...] = (
     {

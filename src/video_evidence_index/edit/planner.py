@@ -36,7 +36,7 @@ from video_evidence_index.providers.vision import (
 from video_evidence_index.utils.jsonutil import extract_json_object, strip_code_fences
 
 DEFAULT_PLANNER_MODEL = "opencode/deepseek-v4.1-flash-free"
-PLAN_TIMEOUT_SECONDS = 600.0
+PLAN_TIMEOUT_SECONDS = 1200.0
 VISION_HINT_TIMEOUT_SECONDS = 300.0
 MUSIC_MIN_START_SECONDS = 15.0
 MUSIC_ANALYSIS_START_BPM = 140.0
