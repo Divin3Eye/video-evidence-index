@@ -100,3 +100,10 @@ emits no invented evidence.
 
 - Real: ffmpeg fixture generation, deterministic detector execution, assertions.
 - Pending: production cut-tuning iterations and AI interpretation execution.
+
+## NEXT SESSION (start 31 Oct 2026): Tool-calling AI editor agent
+Replace one-shot plan JSON generation with a tool-calling loop (OpenCode free model, e.g. deepseek-v4.1-flash-free).
+Tools: get_kill_events, get_beats/next_beat(t), get_motion(t0,t1), add_cut(src_in,src_out,at), add_speed_ramp, add_zoom_punch(t), add_shake(t), add_flash(t), set_music_window, render_preview, verify.
+Tools enforce rules (kill on beat, max 1.3x on impacts, flash never covers a kill) and return errors so the AI fixes single actions.
+Also: reduce HUD/kill_feed false positives in event scorer; wire EventMeasurer into the normal `process` path; lower opening-clip speed.
+Feedback on v2 montage (Sumit): "still wrong but better than before".
