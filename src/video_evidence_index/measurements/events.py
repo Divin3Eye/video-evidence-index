@@ -47,6 +47,8 @@ DEFAULT_FLASH_LUMA_DELTA = 25.0
 DEFAULT_FLASH_CENTRAL_DIFF = 35.0
 DEFAULT_BANNER_CUT_TOLERANCE_SECONDS = 0.25
 DEFAULT_MOTION_SUPPORT_THRESHOLD = 0.5
+DEFAULT_HUD_ONLY_KILL_FEED_MAX_SCORE = 0.5
+DEFAULT_HUD_ONLY_EARLY_SECONDS = 1.0
 
 
 def _region_bounds(
@@ -378,6 +380,8 @@ def fuse_event_candidates(
     motion_windows: Sequence[Mapping[str, Any]] | None = None,
     cluster_seconds: float = DEFAULT_CLUSTER_SECONDS,
     motion_support_threshold: float = DEFAULT_MOTION_SUPPORT_THRESHOLD,
+    hud_only_kill_feed_max_score: float = DEFAULT_HUD_ONLY_KILL_FEED_MAX_SCORE,
+    hud_only_early_seconds: float = DEFAULT_HUD_ONLY_EARLY_SECONDS,
 ) -> list[dict[str, Any]]:
     """Cluster and fuse audio/visual event candidates into scored events.
 
@@ -391,6 +395,10 @@ def fuse_event_candidates(
         motion_windows: Optional motion windows used only as supporting evidence.
         cluster_seconds: Maximum distance from the cluster anchor in seconds.
         motion_support_threshold: Minimum motion energy that counts as support.
+        hud_only_kill_feed_max_score: Score cap for HUD-only kill feeds. Audio+HUD
+            fusion is required for high-confidence kill feeds.
+        hud_only_early_seconds: HUD-only kill feeds before this timestamp are dropped
+            because early HUD changes are usually scoreboard/UI noise.
 
     Returns:
         Fused event dictionaries sorted by time, each with ``kind``, ``time``,
@@ -463,6 +471,11 @@ def fuse_event_candidates(
                 evidence_ids.append(evidence_id)
         if sources["motion"]:
             evidence_ids.append(f"meas_motion_window_{round(timestamp * 1000.0):06d}")
+
+        if kind == "kill_feed" and not sources["audio"]:
+            if timestamp < float(hud_only_early_seconds) - 1e-9:
+                continue
+            score = min(score, float(hud_only_kill_feed_max_score))
 
         events.append(
             {
@@ -541,6 +554,13 @@ class EventMeasurer:
             motion_support_threshold=float(
                 merged.get("event_motion_support_threshold") or DEFAULT_MOTION_SUPPORT_THRESHOLD
             ),
+            hud_only_kill_feed_max_score=float(
+                merged.get("event_hud_only_kill_feed_max_score")
+                or DEFAULT_HUD_ONLY_KILL_FEED_MAX_SCORE
+            ),
+            hud_only_early_seconds=float(
+                merged.get("event_hud_only_early_seconds") or DEFAULT_HUD_ONLY_EARLY_SECONDS
+            ),
         )
 
         measurements: list[Measurement] = []
@@ -609,6 +629,8 @@ __all__ = [
     "DEFAULT_CLUSTER_SECONDS",
     "DEFAULT_EVENT_DURATION_SECONDS",
     "DEFAULT_HUD_DIFF_THRESHOLD",
+    "DEFAULT_HUD_ONLY_EARLY_SECONDS",
+    "DEFAULT_HUD_ONLY_KILL_FEED_MAX_SCORE",
     "DEFAULT_HUD_REGION",
     "DEFAULT_REFRACTORY_SECONDS",
     "EVENT_VERSION",

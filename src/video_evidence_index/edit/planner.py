@@ -20,6 +20,7 @@ from typing import Any
 import librosa
 import numpy as np
 
+from video_evidence_index.edit.song import analyze_song_from_samples
 from video_evidence_index.errors import IngestError
 from video_evidence_index.providers.base import ProviderUnavailableError, TextProvider
 from video_evidence_index.providers.text import OpenCodeTextProvider
@@ -961,9 +962,16 @@ def analyze_music(
         if start - 1e-6 <= float(beat) <= end + 1e-6
     )
     relative_beats = [max(0.0, relative) for relative in relative_beats]
+    song = analyze_song_from_samples(
+        np.asarray(samples, dtype=np.float32),
+        float(sr) if sr else 0.0,
+        music_path,
+        total_duration,
+    )
     return {
         "music": str(Path(music_path).resolve()),
         "source": source,
+        "song": song,
         "duration_seconds": round(total_duration, 6),
         "tempo_bpm": tempo_bpm,
         "alternate_tempo_bpm": alternate_tempo_bpm,
@@ -1550,6 +1558,18 @@ def validate_plan_structure(
         and _source_layer_range(layer) is not None
     ]
     errors: list[str] = []
+    if source_layers:
+        opening_layer = min(
+            source_layers,
+            key=lambda layer: (float(layer.get("in") or 0.0), source_layers.index(layer)),
+        )
+        opening_speed = _layer_speed(opening_layer)
+        if opening_speed > 1.0 + 1e-9:
+            errors.append(
+                f"opening clip {opening_layer.get('id')!r} uses speed {opening_speed:.3f} > 1.0; "
+                "the first/establishing clip must be <=1.0x (prefer 0.85-1.0 slow-mo into "
+                "the first impact)"
+            )
 
     for layer in source_layers:
         source_range = _source_layer_range(layer)
@@ -1824,6 +1844,7 @@ def generate_edit_plan(
     max_repair: int = 2,
     model: str | None = None,
     provider: TextProvider | None = None,
+    use_agent: bool = True,
 ) -> dict[str, Any]:
     """Generate and persist a VCE edit plan from VEI evidence and music.
 
@@ -1844,6 +1865,8 @@ def generate_edit_plan(
         max_repair: Maximum verifier-driven repair retries (capped at 2).
         model: Planner model identifier; defaults to ``opencode/deepseek-v4.1-flash-free``.
         provider: Optional text provider override (used by tests).
+        use_agent: Use the tool-calling editor agent by default; ``False`` keeps the
+            legacy one-shot plan generator as a fallback.
 
     Returns:
         A summary with ``out``, ``duration``, ``n_layers``, ``music_window``, ``model`` and,
@@ -1884,7 +1907,24 @@ def generate_edit_plan(
         model=planner_model,
         timeout_seconds=PLAN_TIMEOUT_SECONDS,
     )
-    plan = rewrite_asset_paths(parse_plan_text(active_provider.complete(prompt)), video_path, music_path)
+    if use_agent:
+        from video_evidence_index.edit.agent import AgentEditPlanner
+
+        agent_plan = AgentEditPlanner(
+            evidence=evidence,
+            music=music,
+            video_path=str(video_path),
+            music_path=str(music_path),
+            duration=float(duration),
+            provider=active_provider,
+            schema_text=schema_text,
+            schema_mode=schema_mode,
+            brief=brief,
+            vision_hints=hints,
+        ).generate()
+    else:
+        agent_plan = parse_plan_text(active_provider.complete(prompt))
+    plan = rewrite_asset_paths(agent_plan, video_path, music_path)
     target = _write_plan(out_path, plan)
     structural_errors, vce_errors = _collect_plan_errors(
         plan,

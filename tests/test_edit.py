@@ -204,6 +204,13 @@ def test_analyze_music_lock_n_load_resolves_half_time_and_prefers_drop() -> None
     )
     assert not plateau_without_novelty
 
+    song = analysis["song"]
+    assert song["tempo_bpm"] == pytest.approx(analysis["tempo_bpm"], abs=1.0)
+    assert len(song["bars"]) >= 20
+    assert any(section["kind"] == "drop" for section in song["sections"])
+    assert song["drums"]["kick"]
+    assert song["energy_curve"]
+
 
 def _video_layer(
     layer_id: str,
@@ -264,6 +271,24 @@ def test_validate_plan_structure_accepts_impact_cover_with_capped_speed() -> Non
         ]
     }
     assert validate_plan_structure(plan, evidence) == []
+
+
+def test_validate_plan_structure_rejects_fast_opening_clip() -> None:
+    evidence = {
+        "impact_events": [
+            {"t": 4.9, "kind": "gunshot_impact", "score": 0.9},
+            {"t": 6.0, "kind": "gunshot_impact", "score": 0.8},
+        ]
+    }
+    plan = {
+        "layers": [
+            _video_layer("opening", 0.0, 2.0, speed=1.2),
+            _video_layer("hit_one", 4.3, 5.3),
+            _video_layer("hit_two", 5.6, 6.4),
+        ]
+    }
+    errors = validate_plan_structure(plan, evidence)
+    assert any("opening clip" in error and "<=1.0x" in error for error in errors)
 
 
 def test_planner_prompt_includes_impact_events_and_editing_grammar() -> None:
@@ -503,13 +528,13 @@ def test_generate_edit_plan_repairs_once_after_verifier_failure(
         "out": 4.0,
         "source_in": 4.5,
         "source_out": 9.0,
-        "speed": 1.2,
+        "speed": 1.0,
         "z_order": 1,
     }
     provider = FakeTextProvider(
         [
             json.dumps({"schema_version": "0.1.0", "layers": [base_layer]}),
-            json.dumps({"schema_version": "0.1.0", "layers": [{**base_layer, "speed": 1.0}]}),
+            json.dumps({"schema_version": "0.1.0", "layers": [{**base_layer, "speed": 0.9}]}),
         ]
     )
     verify_calls: list[tuple[Path, Path]] = []
@@ -591,3 +616,38 @@ def test_cli_edit_uses_default_planner_model(tmp_path: Path, monkeypatch: pytest
     assert code == 0
     assert captured["model"] == DEFAULT_PLANNER_MODEL
     assert captured["duration"] == 8.0
+    assert captured["use_agent"] is True
+
+
+def test_cli_edit_no_agent_uses_one_shot_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: dict[str, Any] = {}
+
+    def _fake_generate(**kwargs: Any) -> dict[str, Any]:
+        captured.update(kwargs)
+        return {"out": "x", "duration": 1.0, "n_layers": 0, "music_window": {}, "model": kwargs["model"]}
+
+    monkeypatch.setattr(cli_main_module, "generate_edit_plan", _fake_generate)
+    code = cli_main_module.main(
+        [
+            "edit",
+            "--index",
+            str(tmp_path / "i.json"),
+            "--video",
+            str(tmp_path / "v.mp4"),
+            "--music",
+            str(tmp_path / "m.mp3"),
+            "--brief",
+            str(tmp_path / "b.md"),
+            "--schema",
+            str(tmp_path / "s.json"),
+            "--out",
+            str(tmp_path / "p.json"),
+            "--duration",
+            "8",
+            "--no-agent",
+        ]
+    )
+    assert code == 0
+    assert captured["use_agent"] is False

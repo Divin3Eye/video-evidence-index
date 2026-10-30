@@ -123,6 +123,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=DEFAULT_PLANNER_MODEL,
         help=f"Planner model (default: {DEFAULT_PLANNER_MODEL}).",
     )
+    edit_parser.add_argument(
+        "--no-agent",
+        action="store_true",
+        help="Use the legacy one-shot plan generator instead of the tool-calling editor agent.",
+    )
     args = parser.parse_args(argv)
     if args.command == "edit" and args.verify_render and not args.validate_vce:
         print("edit failed: --verify-render requires --validate-vce", file=sys.stderr)
@@ -161,6 +166,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 render_out=args.render_out,
                 max_repair=args.max_repair,
                 model=args.model,
+                use_agent=not args.no_agent,
             )
         except EditPlanError as exc:
             print(f"edit failed: {exc}", file=sys.stderr)

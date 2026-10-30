@@ -64,6 +64,31 @@ def test_fuse_event_candidates_boosts_audio_hud_and_motion_agreement() -> None:
     assert any(evidence_id.startswith("meas_motion_window_") for evidence_id in evidence_ids)
 
 
+def test_fuse_event_candidates_drops_early_and_caps_hud_only_kill_feeds() -> None:
+    """HUD-only kill feeds must not poison early selection or outrank fused impacts."""
+    visual = [
+        {
+            "kind": "kill_feed",
+            "time": 0.258,
+            "score": 1.0,
+            "source": "hud",
+            "evidence_id": "meas_hud_killfeed_000258",
+        },
+        {
+            "kind": "kill_feed",
+            "time": 2.0,
+            "score": 1.0,
+            "source": "hud",
+            "evidence_id": "meas_hud_killfeed_002000",
+        },
+    ]
+    events = fuse_event_candidates([], visual, hud_only_early_seconds=1.0)
+    assert [event["time"] for event in events] == [2.0]
+    assert events[0]["sources"]["hud"] is True
+    assert events[0]["sources"]["audio"] is False
+    assert events[0]["score"] == 0.5
+
+
 def test_fuse_event_candidates_prefers_ace_banner_and_uses_banner_time() -> None:
     """A banner candidate takes precedence and keeps its own cut-aligned timestamp."""
     audio = [

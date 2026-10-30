@@ -101,11 +101,36 @@ emits no invented evidence.
 - Real: ffmpeg fixture generation, deterministic detector execution, assertions.
 - Pending: production cut-tuning iterations and AI interpretation execution.
 
-## NEXT SESSION (start 31 Oct 2026): Tool-calling AI editor agent
-Replace one-shot plan JSON generation with a tool-calling loop (OpenCode free model, e.g. deepseek-v4.1-flash-free).
-Tools: get_kill_events, get_beats/next_beat(t), get_motion(t0,t1), add_cut(src_in,src_out,at), add_speed_ramp, add_zoom_punch(t), add_shake(t), add_flash(t), set_music_window, render_preview, verify.
-Tools enforce rules (kill on beat, max 1.3x on impacts, flash never covers a kill) and return errors so the AI fixes single actions.
-Also: reduce HUD/kill_feed false positives in event scorer; wire EventMeasurer into the normal `process` path; lower opening-clip speed.
-Feedback on v2 montage (Sumit): "still wrong but better than before".
-- Rendering look: no user option; the AI decides render/look choices itself.
-- Song understanding layer (deterministic first): section segmentation (intro/build/drop/breakdown/outro), drum hits (kick/snare/hat/bass via band onsets), bars/downbeats, energy curve, risers/silences; optional AI mood/lyrics description that cannot override timings. Expose as tools: get_song_sections, next_kick_after(t), get_energy(t0,t1).
+## Increment 12 — Tool-calling AI editor agent and song understanding (implemented)
+
+Replaced one-shot plan editing as the default path with a bounded tool-calling loop
+using the OpenCode free model (`opencode/deepseek-v4.1-flash-free`). `--no-agent`
+keeps the legacy one-shot generator as a fallback.
+
+**Implemented:**
+
+- `edit/agent.py`: JSON tool-call loop (`{"tool": ...}` / `{"final": ...}`),
+  transcript feedback, bounded steps, direct-plan compatibility, and deterministic
+  finalization of the accumulated host plan.
+- `edit/tools.py`: host tools for kill/impact queries, beats, motion, song sections,
+  kick/energy queries, cuts, speed ramps, zoom punches, shakes, flashes, music window,
+  preview validation, verifier metrics and finalize.
+- Grammar enforced by tools: kill/gunshot impact within one frame of a beat with
+  backward-trim repair suggestions; speed <=1.3x on impacts; opening clip <=1.0x
+  (preferred 0.85-1.0); flash never covers a kill frame; effects on impacts/drop;
+  music `source_in` fixed to the deterministic analysis window.
+- `edit/song.py`: deterministic song layer with tempo, beats, downbeats, bars,
+  intro/build/drop/breakdown/outro sections, kick/snare/hat/bass onsets, RMS energy
+  curve, risers and silences. Attached to `analyze_music()` as `song`.
+- Event hardening: HUD-only `kill_feed` candidates before ~1.0s are dropped and
+  HUD-only kill feeds are score-capped at 0.5 unless fused with audio.
+- Opening speed cap also enforced in `validate_plan_structure`.
+- Process-path regression test confirms deterministic `event` measurements are emitted
+  and persisted by the normal pipeline and local store.
+- Rendering look remains AI-editor-decided; no user-facing style/look CLI flag.
+
+**Real vs stubbed in this increment:**
+
+- Real: agent loop, host tools/grammar, song analysis, event demotion, process storage.
+- Stubbed: `render_preview` records the request but does not run a real render; real
+  rendering remains a separate VCE step.
