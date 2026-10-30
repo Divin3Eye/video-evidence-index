@@ -107,3 +107,5 @@ Tools: get_kill_events, get_beats/next_beat(t), get_motion(t0,t1), add_cut(src_i
 Tools enforce rules (kill on beat, max 1.3x on impacts, flash never covers a kill) and return errors so the AI fixes single actions.
 Also: reduce HUD/kill_feed false positives in event scorer; wire EventMeasurer into the normal `process` path; lower opening-clip speed.
 Feedback on v2 montage (Sumit): "still wrong but better than before".
+- Rendering look: no user option; the AI decides render/look choices itself.
+- Song understanding layer (deterministic first): section segmentation (intro/build/drop/breakdown/outro), drum hits (kick/snare/hat/bass via band onsets), bars/downbeats, energy curve, risers/silences; optional AI mood/lyrics description that cannot override timings. Expose as tools: get_song_sections, next_kick_after(t), get_energy(t0,t1).
