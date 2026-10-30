@@ -31,6 +31,7 @@ from video_evidence_index.measurements.cuts import (
 from video_evidence_index.measurements.events import EventMeasurer
 from video_evidence_index.measurements.frame_source import FrameSource
 from video_evidence_index.measurements.keyframes import KeyframeMeasurer
+from video_evidence_index.measurements.moments import MomentMeasurer
 from video_evidence_index.measurements.motion import (
     DEFAULT_STATIC_THRESHOLD,
     DEFAULT_WINDOW_SECONDS,
@@ -126,6 +127,12 @@ class FastMeasurementEngine:
             frame_signals.get("motion_measurements") or [],
         )
         measurements.extend(event_measurements)
+        moment_measurements, moment_seconds = self._measure_moments(
+            video_path,
+            ctx,
+            frame_signals.get("motion_measurements") or [],
+        )
+        measurements.extend(moment_measurements)
         measurements.append(self._metadata_measurement(probe, video_id))
         measurements.extend(frame_signals.get("keyframe_measurements") or [])
 
@@ -134,6 +141,7 @@ class FastMeasurementEngine:
             "probe_s": float(frame_signals.get("probe_s") or 0.0),
             "audio_s": audio_seconds,
             "events_s": event_seconds,
+            "moments_s": moment_seconds,
             "decode_read_s": float(frame_signals.get("decode_read_s") or 0.0),
             "analyze_cheap_s": float(frame_signals.get("analyze_cheap_s") or 0.0),
             "analyze_heavy_s": float(frame_signals.get("analyze_heavy_s") or 0.0),
@@ -274,6 +282,32 @@ class FastMeasurementEngine:
         event_context["motion_measurements"] = list(motion_measurements)
         try:
             measurements = list(EventMeasurer().measure(video_path, event_context))
+        except Exception:  # noqa: BLE001
+            measurements = []
+        return measurements, time.perf_counter() - started
+
+    def _measure_moments(
+        self,
+        video_path: str,
+        context: dict[str, Any],
+        motion_measurements: list[Measurement],
+    ) -> tuple[list[Measurement], float]:
+        """Run generic key-moment/arc detection with motion support and time it.
+
+        Args:
+            video_path: Local filesystem path to the source video.
+            context: Optional pipeline context carrying artifacts and configuration.
+            motion_measurements: Motion windows reused as a generic signal.
+
+        Returns:
+            A tuple of moment/arc measurements (possibly empty when evidence is
+            unavailable) and the elapsed measurement seconds.
+        """
+        started = time.perf_counter()
+        moment_context: dict[str, Any] = dict(context)
+        moment_context["motion_measurements"] = list(motion_measurements)
+        try:
+            measurements = list(MomentMeasurer().measure(video_path, moment_context))
         except Exception:  # noqa: BLE001
             measurements = []
         return measurements, time.perf_counter() - started

@@ -134,3 +134,47 @@ keeps the legacy one-shot generator as a fallback.
 - Real: agent loop, host tools/grammar, song analysis, event demotion, process storage.
 - Stubbed: `render_preview` records the request but does not run a real render; real
   rendering remains a separate VCE step.
+
+## Increment 13 — General-purpose moment/arc understanding (implemented)
+
+Replaced game-specific event truth with generic, deterministic moment understanding
+for any footage (gameplay, documentary, vlog, sports). Game-specific kinds such as
+`kill_feed`, `ace_banner` and audio-only `gunshot_impact` are no longer the editor's
+source of truth and do not drive cuts.
+
+**Implemented:**
+
+- `measurements/moments.py`: fuses optical-flow motion peaks, scene/hard cuts,
+  global/central frame change, audio transients, short-window audio energy and a
+  speech/silence voice-band heuristic into key moments. Each moment has a payoff,
+  a 0.4-2.0s setup look-back and a 0.4-0.6s readable reaction tail. Audio-only peaks
+  without visual/motion support are dropped. Overlapping windows or payoffs within
+  ~2.5s merge into multi-payoff arcs that keep every payoff time.
+- Adaptive coarse → dense sampling: a cheap whole-video coarse pass (downscaled
+  frame-diff, audio energy/transients, existing 2 fps motion windows) proposes
+  candidate payoffs, then a dense pass runs full/near-full frame-rate motion and
+  visual change only in ±2.0s windows around those candidates. This keeps
+  frame-accurate setup/payoff/reaction timing around real action at a fraction of a
+  full dense run, without HUD crops or kill-feed detectors.
+- Deterministic measurements `type="moment"` and `type="arc"` are emitted by
+  `FastMeasurementEngine`/the process path with confidence 1.0 and persisted by the
+  runner. `condense_index` exposes `key_moments` and `arcs` (legacy `impact_events`
+  remains only for back-compat).
+- Editor grammar: `get_arcs` / `get_key_moments` are primary tools. Cuts may not fall
+  inside a timeline-mapped protected arc, speed is capped at 1.0 inside arcs, and
+  beat alignment shifts the music `source_in` or clip placement instead of trimming
+  an arc. If no small shift works, the arc stays intact and beat sync is dropped with
+  a recorded reason.
+- Verifier adds `arcs_complete`, `no_cuts_inside_arcs`, `engagement_start_shown` and
+  `setup_shown` checks (JSON report), alongside existing music correlation and
+  loudness checks, and is wired into `--verify-render`.
+- Tests cover synthetic motion+audio moments, 1.5s-apart payoff merging, arc/cut
+  validation, and optional real clip smoke runs. Mocked agent tests remain offline.
+
+**Real vs stubbed in this increment:**
+
+- Real: deterministic moment/arc detection, adaptive dense refinement, editor grammar,
+  protected-window verifier checks, process persistence.
+- Optional: a free vision model may annotate short contact-sheet windows as an
+  interpretation referencing measurement IDs, but it cannot move deterministic
+  payoff/setup times.

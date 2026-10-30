@@ -15,6 +15,12 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from video_evidence_index.edit.moments import (
+    check_arcs,
+    normalize_arcs,
+    normalize_key_moments,
+    timeline_windows_for_arc,
+)
 from video_evidence_index.edit.planner import (
     MAX_SPEED_ON_IMPACT,
     validate_plan_structure,
@@ -35,6 +41,9 @@ from video_evidence_index.edit.verify import (
 
 KILL_EVENT_KINDS = {"gunshot_impact", "kill_feed", "generic_impact"}
 IMPACT_EVENT_KINDS = KILL_EVENT_KINDS | {"ace_banner"}
+KEY_EVENT_KINDS = {"key_moment", "payoff"}
+DEFAULT_MAX_SYNC_SHIFT_SECONDS = 0.75
+DEFAULT_ARC_SPEED_CAP = 1.0
 OPENING_MAX_SPEED = 1.0
 OPENING_PREFERRED_SPEED = 0.9
 FLASH_MAX_SECONDS = 0.15
@@ -147,6 +156,10 @@ class EditToolbox:
         self.source_duration = float(self.evidence.get("duration_seconds") or 0.0)
         self.video_asset_id = self._video_asset_id()
         self.events = _normalize_events(self.evidence.get("impact_events") or [])
+        self.key_moments = normalize_key_moments(
+            self.evidence.get("key_moments") or []
+        )
+        self.arcs = normalize_arcs(self.evidence.get("arcs") or [])
         self.beats = [
             float(value)
             for value in self.music.get("beats") or []
@@ -171,14 +184,54 @@ class EditToolbox:
 
     @property
     def kill_events(self) -> list[dict[str, Any]]:
-        """Return kill/impact events excluding aftermath banners.
+        """Return legacy kill/impact events excluding aftermath banners.
+
+        This property exists only for back-compatibility. It is not the editor
+        source of truth; arcs and key moments are.
 
         Returns:
-            Kill event records sorted by descending score then time.
+            Legacy kill event records sorted by descending score then time.
         """
         kills = [event for event in self.events if str(event.get("kind")) in KILL_EVENT_KINDS]
         kills.sort(key=lambda event: (-float(event.get("score") or 0.0), float(event.get("t") or 0.0)))
         return kills
+
+    @property
+    def key_events(self) -> list[dict[str, Any]]:
+        """Return generic key events derived from arcs/key moments or legacy events.
+
+        Returns:
+            Event dictionaries sorted by descending score then time.
+        """
+        records: list[dict[str, Any]] = []
+        if self.arcs:
+            for arc in self.arcs:
+                for payoff in arc.get("payoffs") or [arc["payoff"]]:
+                    records.append(
+                        {
+                            "t": float(payoff),
+                            "kind": "payoff",
+                            "score": float(arc.get("score") or 0.0),
+                        }
+                    )
+        elif self.key_moments:
+            records = [
+                {
+                    "t": float(moment["payoff"]),
+                    "kind": "key_moment",
+                    "score": float(moment.get("score") or 0.0),
+                }
+                for moment in self.key_moments
+            ]
+        else:
+            records = [dict(event) for event in self.events]
+        records.sort(
+            key=lambda event: (
+                -float(event.get("score") or 0.0),
+                float(event.get("t") or 0.0),
+            )
+        )
+        return records
 
     @property
     def video_layers(self) -> list[dict[str, Any]]:
@@ -202,6 +255,8 @@ class EditToolbox:
         """
         arguments = dict(args or {})
         tools: dict[str, Callable[..., dict[str, Any]]] = {
+            "get_arcs": self.get_arcs,
+            "get_key_moments": self.get_key_moments,
             "get_kill_events": self.get_kill_events,
             "get_impact_events": self.get_impact_events,
             "get_beats": self.get_beats,
@@ -233,18 +288,54 @@ class EditToolbox:
         except TypeError as exc:
             return {"error": f"invalid arguments for {name}: {exc}", "tool": name}
 
+    def get_arcs(self, limit: int = DEFAULT_LIMIT) -> dict[str, Any]:
+        """Return deterministic protected arcs, the primary editor cut anchors.
+
+        Args:
+            limit: Maximum number of arcs to return.
+
+        Returns:
+            Arc records sorted by descending score then setup start.
+        """
+        arcs = sorted(
+            self.arcs,
+            key=lambda arc: (
+                -float(arc.get("score") or 0.0),
+                float(arc["setup_start"]),
+            ),
+        )
+        return {"arcs": arcs[: max(1, int(limit))], "count": len(arcs)}
+
+    def get_key_moments(self, limit: int = DEFAULT_LIMIT) -> dict[str, Any]:
+        """Return deterministic key moments with payoff and protected windows.
+
+        Args:
+            limit: Maximum number of key moments to return.
+
+        Returns:
+            Key-moment records sorted by payoff time.
+        """
+        return {
+            "key_moments": self.key_moments[: max(1, int(limit))],
+            "count": len(self.key_moments),
+        }
+
     def get_kill_events(self, limit: int = DEFAULT_LIMIT) -> dict[str, Any]:
-        """Return deterministic kill/impact events, excluding ACE banners.
+        """Return generic key events for back-compat, wrapping arcs when present.
 
         Args:
             limit: Maximum number of events to return.
 
         Returns:
-            Event records sorted by descending score then time.
+            Key/arc-derived event records plus the protected arcs.
         """
+        events = self.key_events[: max(1, int(limit))]
         return {
-            "events": self.kill_events[: max(1, int(limit))],
-            "count": len(self.kill_events),
+            "events": events,
+            "arcs": self.arcs,
+            "count": len(events),
+            "deprecated": True,
+            "note": "prefer get_arcs/get_key_moments; kill-oriented events are not the source of truth",
         }
 
     def get_impact_events(self, limit: int = DEFAULT_LIMIT) -> dict[str, Any]:
@@ -433,32 +524,64 @@ class EditToolbox:
         if is_opening and speed_value > OPENING_MAX_SPEED + 1e-9:
             raise ToolError(
                 f"opening clip speed {speed_value:.3f} must be <= {OPENING_MAX_SPEED:.1f}; "
-                "prefer 0.85-1.0 and slow into the first impact"
+                "prefer 0.85-1.0 and slow into the first payoff"
             )
-
-        overlapping_events = [
-            event
-            for event in self.events
-            if source_in - 1e-6 <= float(event["t"]) <= source_out + 1e-6
-        ]
-        if overlapping_events and speed_value > MAX_SPEED_ON_IMPACT + 1e-9:
-            event = min(overlapping_events, key=lambda item: abs(float(item["t"]) - source_in))
-            raise ToolError(
-                f"speed {speed_value:.3f} exceeds {MAX_SPEED_ON_IMPACT:.1f} on "
-                f"{event['kind']} at {event['t']}s"
-            )
-
-        overlapping_kills = [
-            event
-            for event in self.kill_events
-            if source_in - 1e-6 <= float(event["t"]) <= source_out + 1e-6
-        ]
-        if overlapping_kills:
-            self._require_kill_on_beat(overlapping_kills[0], source_in, timeline_in, speed_value)
-        elif not self.beats:
-            raise ToolError("beat grid unavailable; cannot place cuts deterministically")
 
         timeline_duration = (source_out - source_in) / speed_value
+        overlapping_arcs = [
+            arc
+            for arc in self.arcs
+            if source_in - 1e-6 <= float(arc["reaction_end"])
+            and float(arc["setup_start"]) <= source_out + 1e-6
+        ]
+        for arc in overlapping_arcs:
+            fully_contained = (
+                source_in <= float(arc["setup_start"]) + 1e-6
+                and source_out >= float(arc["reaction_end"]) - 1e-6
+            )
+            if not fully_contained:
+                raise ToolError(
+                    f"cut [{source_in:.3f}, {source_out:.3f}]s would split protected arc "
+                    f"[{float(arc['setup_start']):.3f}, {float(arc['reaction_end']):.3f}]s; "
+                    "include the full setup through reaction in one layer or place the cut "
+                    "outside the arc"
+                )
+        if overlapping_arcs and speed_value > DEFAULT_ARC_SPEED_CAP + 1e-9:
+            arc = overlapping_arcs[0]
+            raise ToolError(
+                f"speed {speed_value:.3f} exceeds {DEFAULT_ARC_SPEED_CAP:.1f} inside protected "
+                f"arc [{float(arc['setup_start']):.3f}, {float(arc['reaction_end']):.3f}]s; "
+                "never speed up through the action"
+            )
+
+        self._reject_boundary_inside_arcs(timeline_in, timeline_in + timeline_duration)
+
+        beat_sync: dict[str, Any] | None = None
+        if overlapping_arcs and self.beats:
+            timeline_in, beat_sync = self._sync_arc_payoffs(
+                overlapping_arcs,
+                source_in,
+                source_out,
+                timeline_in,
+                speed_value,
+            )
+
+        if not self.arcs:
+            overlapping_events = [
+                event
+                for event in self.events
+                if source_in - 1e-6 <= float(event["t"]) <= source_out + 1e-6
+            ]
+            if overlapping_events and speed_value > MAX_SPEED_ON_IMPACT + 1e-9:
+                event = min(
+                    overlapping_events,
+                    key=lambda item: abs(float(item["t"]) - source_in),
+                )
+                raise ToolError(
+                    f"speed {speed_value:.3f} exceeds {MAX_SPEED_ON_IMPACT:.1f} on "
+                    f"{event['kind']} at {event['t']}s"
+                )
+
         if timeline_in + timeline_duration > self.duration + self.frame_seconds:
             raise ToolError(
                 f"cut would end at {timeline_in + timeline_duration:.3f}s, beyond the "
@@ -479,41 +602,124 @@ class EditToolbox:
         }
         self.layers.append(layer)
         self.layers.sort(key=lambda item: (int(item.get("z_order") or 0), float(item.get("in") or 0.0)))
-        return {"ok": True, "layer": dict(layer), "opening_clip": is_opening}
+        result: dict[str, Any] = {
+            "ok": True,
+            "layer": dict(layer),
+            "opening_clip": is_opening,
+        }
+        if beat_sync is not None:
+            result["beat_sync"] = beat_sync
+        return result
 
-    def _require_kill_on_beat(
+    def _reject_boundary_inside_arcs(
         self,
-        event: Mapping[str, Any],
-        source_in: float,
         timeline_in: float,
-        speed: float,
+        timeline_out: float,
     ) -> None:
-        """Validate that a kill event lands within one frame of a beat.
+        """Reject cut/layer boundaries that fall strictly inside a protected arc.
 
         Args:
-            event: Kill event with a source ``t``.
-            source_in: Source start of the candidate cut.
-            timeline_in: Timeline start of the candidate cut.
-            speed: Playback speed of the candidate cut.
+            timeline_in: Candidate layer timeline start.
+            timeline_out: Candidate layer timeline end.
 
         Raises:
-            ToolError: If the event is off-grid, with the backward trim suggestion.
+            ToolError: If either boundary splits an existing protected arc.
         """
-        if not self.beats:
-            raise ToolError("beat grid unavailable; cannot sync kill to a beat")
-        event_time = float(event["t"])
-        timeline_time = timeline_in + (event_time - source_in) / speed
-        beat = _nearest(self.beats, timeline_time)
-        assert beat is not None
-        error = abs(float(beat) - timeline_time)
-        if error > self.frame_seconds + 1e-6:
-            suggested_in = event_time - (float(beat) - timeline_in) * speed
-            raise ToolError(
-                f"{event['kind']} at {event_time:.3f}s maps to timeline {timeline_time:.3f}s, "
-                f"{error * 1000.0:.1f}ms from beat {beat:.3f}s. Trim backward from the "
-                f"impact: set src_in≈{suggested_in:.3f}s (or move at to a beat) so the hit "
-                "frame lands within one frame of a beat."
-            )
+        for arc in self.arcs:
+            for window in timeline_windows_for_arc(arc, self.video_layers):
+                start = float(window["start"]) + self.frame_seconds
+                end = float(window["end"]) - self.frame_seconds
+                for boundary, label in ((timeline_in, "start"), (timeline_out, "end")):
+                    if start < boundary < end:
+                        raise ToolError(
+                            f"cut {label} at timeline {boundary:.3f}s falls inside protected arc "
+                            f"[{float(window['start']):.3f}, {float(window['end']):.3f}]s; "
+                            "never cut away mid-arc"
+                        )
+
+    def _sync_arc_payoffs(
+        self,
+        arcs: Sequence[Mapping[str, Any]],
+        source_in: float,
+        source_out: float,
+        timeline_in: float,
+        speed: float,
+    ) -> tuple[float, dict[str, Any]]:
+        """Shift clip placement so an arc payoff lands on a beat without trimming.
+
+        Args:
+            arcs: Arcs fully contained by the candidate cut.
+            source_in: Candidate source start.
+            source_out: Candidate source end.
+            timeline_in: Candidate timeline start before sync.
+            speed: Candidate playback speed.
+
+        Returns:
+            A tuple of the possibly shifted timeline start and a sync record. When
+            no small shift works the arc stays intact and beat sync is dropped.
+        """
+        primary = max(arcs, key=lambda arc: float(arc.get("score") or 0.0))
+        payoff = float(primary["payoff"])
+        mapped = timeline_in + (payoff - source_in) / speed
+        beat = _nearest(self.beats, mapped)
+        if beat is None:
+            return timeline_in, {
+                "beat_sync": "dropped",
+                "reason": "no beat grid available",
+                "payoff": round(payoff, 6),
+            }
+        error = abs(float(beat) - mapped)
+        if error <= self.frame_seconds + 1e-6:
+            return timeline_in, {
+                "beat_sync": "already_aligned",
+                "payoff": round(payoff, 6),
+                "beat": round(float(beat), 6),
+                "error_ms": round(error * 1000.0, 3),
+            }
+        shift = float(beat) - mapped
+        max_shift = float(
+            self.evidence.get("max_sync_shift_seconds")
+            or DEFAULT_MAX_SYNC_SHIFT_SECONDS
+        )
+        if abs(shift) > max_shift + 1e-9:
+            return timeline_in, {
+                "beat_sync": "dropped",
+                "reason": (
+                    f"required shift {shift:.3f}s exceeds {max_shift:.3f}s tolerance; "
+                    "kept arc intact"
+                ),
+                "payoff": round(payoff, 6),
+                "beat": round(float(beat), 6),
+            }
+        candidate_in = timeline_in + shift
+        candidate_out = candidate_in + (source_out - source_in) / speed
+        if candidate_in < -1e-9:
+            return timeline_in, {
+                "beat_sync": "dropped",
+                "reason": "shifting the clip would start before timeline zero",
+                "payoff": round(payoff, 6),
+            }
+        if candidate_out > self.duration + self.frame_seconds:
+            return timeline_in, {
+                "beat_sync": "dropped",
+                "reason": "shifting the clip would exceed the target duration",
+                "payoff": round(payoff, 6),
+            }
+        try:
+            self._reject_boundary_inside_arcs(candidate_in, candidate_out)
+        except ToolError as exc:
+            return timeline_in, {
+                "beat_sync": "dropped",
+                "reason": str(exc),
+                "payoff": round(payoff, 6),
+            }
+        return candidate_in, {
+            "beat_sync": "shifted_clip",
+            "shift_seconds": round(shift, 6),
+            "payoff": round(payoff, 6),
+            "beat": round(float(beat), 6),
+            "error_ms": round(error * 1000.0, 3),
+        }
 
     def _find_layer(self, t: float, layer_id: str | None = None) -> dict[str, Any]:
         """Return the video layer containing timeline timestamp ``t``.
@@ -546,7 +752,7 @@ class EditToolbox:
             A tuple of the event and its mapped timeline, or ``None``.
         """
         best: tuple[dict[str, Any], float] | None = None
-        for event in self.events:
+        for event in self.key_events:
             for layer in self.video_layers:
                 mapped = _mapped_timeline_time(layer, float(event["t"]))
                 if mapped is None:
@@ -565,14 +771,14 @@ class EditToolbox:
         approach_seconds: float = 0.2,
         slow_seconds: float = 0.15,
     ) -> dict[str, Any]:
-        """Add a speed ramp around an impact on the covering video layer.
+        """Add a speed ramp around a payoff on the covering video layer.
 
         Args:
-            t: Timeline impact timestamp in seconds.
+            t: Timeline payoff timestamp in seconds.
             layer_id: Optional explicit layer id.
-            approach: Speed before the impact.
-            slow: Speed at the impact.
-            recover: Speed after the impact.
+            approach: Speed before the payoff.
+            slow: Speed at the payoff.
+            recover: Speed after the payoff.
             approach_seconds: Ramp-in duration in seconds.
             slow_seconds: Slow-motion duration in seconds.
 
@@ -592,19 +798,34 @@ class EditToolbox:
         if opening and max(values.values()) > OPENING_MAX_SPEED + 1e-9:
             raise ToolError(
                 "opening clip speed ramp must not exceed 1.0; use a slight slow-mo "
-                "(for example approach 1.0 -> 0.85 -> 1.0) into the first impact"
+                "(for example approach 1.0 -> 0.85 -> 1.0) into the first payoff"
             )
         source_in = float(layer["source_in"])
         source_out = float(layer["source_out"])
-        contains_impact = any(
-            source_in - 1e-6 <= float(event["t"]) <= source_out + 1e-6
-            for event in self.events
-        )
-        if contains_impact and max(values.values()) > MAX_SPEED_ON_IMPACT + 1e-9:
+        overlapping_arcs = [
+            arc
+            for arc in self.arcs
+            if source_in - 1e-6 <= float(arc["reaction_end"])
+            and float(arc["setup_start"]) <= source_out + 1e-6
+        ]
+        if overlapping_arcs and max(values.values()) > DEFAULT_ARC_SPEED_CAP + 1e-9:
+            arc = overlapping_arcs[0]
             raise ToolError(
                 f"speed ramp maximum {max(values.values()):.3f} exceeds "
-                f"{MAX_SPEED_ON_IMPACT:.1f} over an impact"
+                f"{DEFAULT_ARC_SPEED_CAP:.1f} inside protected arc "
+                f"[{float(arc['setup_start']):.3f}, {float(arc['reaction_end']):.3f}]s; "
+                "never speed up through the action"
             )
+        if not self.arcs:
+            contains_impact = any(
+                source_in - 1e-6 <= float(event["t"]) <= source_out + 1e-6
+                for event in self.events
+            )
+            if contains_impact and max(values.values()) > MAX_SPEED_ON_IMPACT + 1e-9:
+                raise ToolError(
+                    f"speed ramp maximum {max(values.values()):.3f} exceeds "
+                    f"{MAX_SPEED_ON_IMPACT:.1f} over a payoff"
+                )
         layer_in = float(layer.get("in") or 0.0)
         layer_out = float(layer.get("out") or 0.0)
         local = timestamp - layer_in
@@ -625,25 +846,25 @@ class EditToolbox:
         return {"ok": True, "layer_id": layer.get("id"), "speed_keyframes": layer["keyframes"]["speed"]}
 
     def _require_impact_near(self, t: float) -> tuple[dict[str, Any], float]:
-        """Return the nearest impact event when it is within one frame of ``t``.
+        """Return the nearest key payoff when it is within one frame of ``t``.
 
         Args:
             t: Timeline timestamp in seconds.
 
         Returns:
-            The event and mapped timeline timestamp.
+            The key event and mapped timeline timestamp.
 
         Raises:
-            ToolError: If no impact is close enough.
+            ToolError: If no key payoff is close enough.
         """
         nearest = self._nearest_event_timeline(t)
         if nearest is None:
-            raise ToolError("no mapped impact event found in the current cuts")
+            raise ToolError("no mapped key payoff found in the current cuts")
         event, mapped = nearest
         if abs(mapped - t) > self.frame_seconds + 1e-6:
             raise ToolError(
-                f"t={t:.3f}s is {abs(mapped - t) * 1000.0:.1f}ms from the nearest impact "
-                f"({event['kind']} at timeline {mapped:.3f}s); place effects on an impact"
+                f"t={t:.3f}s is {abs(mapped - t) * 1000.0:.1f}ms from the nearest key payoff "
+                f"({event['kind']} at timeline {mapped:.3f}s); place effects on a payoff"
             )
         return event, mapped
 
@@ -654,10 +875,10 @@ class EditToolbox:
         duration: float = 0.25,
         layer_id: str | None = None,
     ) -> dict[str, Any]:
-        """Add a short scale pulse on an impact.
+        """Add a short scale pulse on a payoff.
 
         Args:
-            t: Timeline impact timestamp in seconds.
+            t: Timeline payoff timestamp in seconds.
             amount: Peak scale multiplier.
             duration: Pulse duration in seconds.
             layer_id: Optional explicit layer id.
@@ -690,10 +911,10 @@ class EditToolbox:
         duration: float = 0.25,
         layer_id: str | None = None,
     ) -> dict[str, Any]:
-        """Add a short deterministic transform shake on an impact.
+        """Add a short deterministic transform shake on a payoff.
 
         Args:
-            t: Timeline impact timestamp in seconds.
+            t: Timeline payoff timestamp in seconds.
             amplitude: Peak x/y offset in pixels.
             duration: Shake duration in seconds.
             layer_id: Optional explicit layer id.
@@ -731,10 +952,10 @@ class EditToolbox:
         duration: float | None = None,
         opacity: float = 0.55,
     ) -> dict[str, Any]:
-        """Add a short flash that never covers a kill frame.
+        """Add a short flash that never covers a payoff frame.
 
         Args:
-            t: Timeline impact/drop timestamp in seconds.
+            t: Timeline payoff/drop timestamp in seconds.
             duration: Flash duration in seconds; defaults to two frames.
             opacity: Peak flash opacity.
 
@@ -751,21 +972,21 @@ class EditToolbox:
         if peak <= 0.0 or peak > FLASH_MAX_OPACITY + 1e-9:
             raise ToolError(f"flash opacity must be > 0 and <= {FLASH_MAX_OPACITY:.2f}")
         flash_end = timestamp + flash_duration
-        kill_timeline_times: list[float] = []
-        for event in self.kill_events:
+        payoff_timeline_times: list[float] = []
+        for event in self.key_events:
             for video_layer in self.video_layers:
                 mapped = _mapped_timeline_time(video_layer, float(event["t"]))
                 if mapped is not None:
-                    kill_timeline_times.append(mapped)
+                    payoff_timeline_times.append(mapped)
         covering = [
             value
-            for value in kill_timeline_times
+            for value in payoff_timeline_times
             if timestamp - 1e-6 <= value < flash_end - 1e-6
         ]
         if covering:
             raise ToolError(
-                f"flash [{timestamp:.3f}, {flash_end:.3f}) would cover a kill frame at "
-                f"{min(covering):.3f}s; move the flash to a drop/beat after the kill"
+                f"flash [{timestamp:.3f}, {flash_end:.3f}) would cover a payoff frame at "
+                f"{min(covering):.3f}s; move the flash to a drop/beat after the payoff"
             )
         try:
             self._require_impact_near(timestamp)
@@ -773,8 +994,8 @@ class EditToolbox:
             drop_start = self._drop_timeline_start()
             if drop_start is None or abs(drop_start - timestamp) > self.frame_seconds + 1e-6:
                 raise ToolError(
-                    "flash must be placed on an impact or the selected drop start, "
-                    "and must not cover a kill frame"
+                    "flash must be placed on a payoff or the selected drop start, "
+                    "and must not cover a payoff frame"
                 )
         flash_id = f"flash_{sum(1 for layer in self.layers if str(layer.get('type')) == 'solid') + 1:03d}"
         layer: dict[str, Any] = {
@@ -926,12 +1147,20 @@ class EditToolbox:
         plan = self.build_plan()
         beats = self.beats
         events = list(self.events)
+        arcs = self.arcs or self.key_moments
         if render_path and Path(render_path).is_file():
             with tempfile.TemporaryDirectory(prefix="vei_agent_plan_") as temp_dir:
                 plan_path = Path(temp_dir) / "plan.json"
                 plan_path.write_text(json.dumps(plan, indent=2), encoding="utf-8")
-                return verify_render(plan_path, render_path, events=events, beats=beats)
+                return verify_render(
+                    plan_path,
+                    render_path,
+                    events=events,
+                    beats=beats,
+                    arcs=arcs,
+                )
         structural_errors = validate_plan_structure(plan, self.evidence, self.music)
+        arc_report = check_arcs(plan, arcs, frame_seconds=self.frame_seconds)
         cuts = _cut_times(plan)
         cut_errors = [
             error
@@ -956,8 +1185,16 @@ class EditToolbox:
                 "max_speed_on_impact": round(max_speed, 6) if max_speed is not None else None,
                 "impact_coverage": coverage["count"],
                 "impact_coverage_total": coverage["total"],
+                "arcs_complete": arc_report["arcs_complete"],
+                "no_cuts_inside_arcs": arc_report["no_cuts_inside_arcs"],
+                "setup_shown": arc_report["setup_shown"],
+                "arc_count": arc_report["arc_count"],
             },
-            "details": {"kills": kill_details, "cuts": cuts},
+            "details": {
+                "kills": kill_details,
+                "cuts": cuts,
+                "arcs": arc_report["arcs"],
+            },
         }
 
     def finalize(self) -> dict[str, Any]:

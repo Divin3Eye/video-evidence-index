@@ -15,6 +15,7 @@ from video_evidence_index.measurements.engine import FastMeasurementEngine
 from video_evidence_index.measurements.events import EventMeasurer
 from video_evidence_index.measurements.keyframes import KeyframeMeasurer
 from video_evidence_index.measurements.metadata import MetadataMeasurer
+from video_evidence_index.measurements.moments import MomentMeasurer
 from video_evidence_index.measurements.motion import MotionMeasurer
 from video_evidence_index.measurements.saliency import SaliencyMeasurer
 from video_evidence_index.models.base import (
@@ -29,6 +30,8 @@ MEASURER_ORDER: tuple[str, ...] = (
     "saliency",
     "audio",
     "event",
+    "moment",
+    "arc",
     "metadata",
     "keyframe",
 )
@@ -134,6 +137,14 @@ class DeterministicMeasurementRunner(MeasurementRunner):
             Exception: Re-raises probe/decoding failures so the caller can abstain.
         """
         artifacts_dir = str(context.get("artifacts_dir") or self.artifacts_dir or tempfile.mkdtemp(prefix="vei_measurements_"))
+        moment_cache: dict[str, list[Measurement]] = {}
+
+        def moments() -> list[Measurement]:
+            """Run the moment measurer once for both moment and arc kinds."""
+            if "all" not in moment_cache:
+                moment_cache["all"] = list(MomentMeasurer().measure(video_path, context))
+            return moment_cache["all"]
+
         factories = {
             "shots": lambda: CutMeasurer().measure(video_path, context),
             "motion": lambda: MotionMeasurer().measure(video_path, context),
@@ -141,6 +152,12 @@ class DeterministicMeasurementRunner(MeasurementRunner):
             "saliency": lambda: SaliencyMeasurer().measure(video_path, context),
             "audio": lambda: AudioMeasurer().measure(video_path, context),
             "event": lambda: EventMeasurer().measure(video_path, context),
+            "moment": lambda: [
+                measurement for measurement in moments() if measurement.type == "moment"
+            ],
+            "arc": lambda: [
+                measurement for measurement in moments() if measurement.type == "arc"
+            ],
             "metadata": lambda: MetadataMeasurer().measure(video_path, context),
             "keyframe": lambda: KeyframeMeasurer(artifacts_dir=artifacts_dir).measure(video_path, context),
         }

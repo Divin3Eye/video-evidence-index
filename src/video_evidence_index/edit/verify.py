@@ -18,6 +18,8 @@ from typing import Any
 
 import numpy as np
 
+from video_evidence_index.edit.moments import check_arcs
+
 DEFAULT_SAMPLE_RATE = 22050
 DEFAULT_MUSIC_CORR_THRESHOLD = 0.5
 DEFAULT_LOUDNESS_MEAN_DB = -18.0
@@ -675,6 +677,7 @@ def verify_render(
     render_path: str | Path,
     events: Any = None,
     beats: Any = None,
+    arcs: Any = None,
     *,
     music_corr_threshold: float = DEFAULT_MUSIC_CORR_THRESHOLD,
     loudness_mean_db_threshold: float = DEFAULT_LOUDNESS_MEAN_DB,
@@ -691,6 +694,8 @@ def verify_render(
         events: Optional impact event records or a mapping containing them.
         beats: Optional timeline-relative beat timestamps, mapping, or JSON path. When
             omitted the planner beats sidecar next to the plan is used if present.
+        arcs: Optional deterministic arc records (or evidence containing ``arcs``).
+            When supplied, protected-window checks are added to the report.
         music_corr_threshold: Minimum output-versus-music correlation.
         loudness_mean_db_threshold: Minimum mean volume in dBFS.
         max_speed_on_impact: Maximum allowed speed on impact-overlapping video layers.
@@ -748,6 +753,7 @@ def verify_render(
         if impact_required is not None
         else min(DEFAULT_IMPACT_REQUIRED, coverage["total"])
     )
+    arc_report = check_arcs(plan, arcs, frame_seconds=frame_ms / 1000.0)
 
     checks: dict[str, bool | None] = {
         "music_corr": music_corr is not None and music_corr > float(music_corr_threshold),
@@ -773,6 +779,10 @@ def verify_render(
             if max_speed_on_impact_value is not None
             else None
         ),
+        "arcs_complete": arc_report["arcs_complete"],
+        "no_cuts_inside_arcs": arc_report["no_cuts_inside_arcs"],
+        "engagement_start_shown": arc_report["setup_shown"],
+        "setup_shown": arc_report["setup_shown"],
     }
     passed = all(value is not False for value in checks.values())
 
@@ -802,6 +812,13 @@ def verify_render(
             if max_speed_on_impact_value is not None
             else None
         ),
+        "arc_count": arc_report["arc_count"],
+        "arcs_complete": arc_report["arcs_complete"],
+        "arcs_complete_count": arc_report["complete_count"],
+        "no_cuts_inside_arcs": arc_report["no_cuts_inside_arcs"],
+        "cuts_inside_arcs": arc_report["cuts_inside_count"],
+        "setup_shown": arc_report["setup_shown"],
+        "setup_shown_count": arc_report["setup_shown_count"],
     }
     thresholds = {
         "music_corr": float(music_corr_threshold),
@@ -810,6 +827,9 @@ def verify_render(
         "kill_beat_err_ms": round(frame_ms, 3),
         "impact_coverage": coverage_required if coverage["total"] else None,
         "max_speed_on_impact": float(max_speed_on_impact),
+        "arcs_complete": True if arc_report["arc_count"] else None,
+        "no_cuts_inside_arcs": True if arc_report["arc_count"] else None,
+        "setup_shown": True if arc_report["arc_count"] else None,
     }
     report_target = (
         Path(report_path)
@@ -837,6 +857,7 @@ def verify_render(
                 "covered_times": coverage["covered_kill_times"],
                 "top_kill_times": coverage["top_kill_times"],
             },
+            "arcs": arc_report,
             "beats_used": beat_values,
         },
     }

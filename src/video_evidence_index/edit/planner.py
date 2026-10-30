@@ -20,6 +20,11 @@ from typing import Any
 import librosa
 import numpy as np
 
+from video_evidence_index.edit.moments import (
+    check_arcs,
+    normalize_arcs,
+    normalize_key_moments,
+)
 from video_evidence_index.edit.song import analyze_song_from_samples
 from video_evidence_index.errors import IngestError
 from video_evidence_index.providers.base import ProviderUnavailableError, TextProvider
@@ -43,6 +48,8 @@ MAX_CUTS = 80
 MAX_MOTION_WINDOWS = 10
 MAX_SHOT_RANGES = 60
 MAX_IMPACT_EVENTS = 20
+MAX_KEY_MOMENTS = 30
+MAX_ARCS = 20
 MAX_SCHEMA_CHARS = 12000
 PLAN_SCHEMA_VERSION = "0.1.0"
 MAX_SPEED_ON_IMPACT = 1.3
@@ -224,6 +231,54 @@ def _extract_impact_events(
     return events[:limit]
 
 
+def _extract_key_moments(
+    measurements: Sequence[Mapping[str, Any]],
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Extract deterministic key moments from an index.
+
+    Args:
+        measurements: Index measurements of type ``moment``.
+        limit: Maximum number of key moments to return.
+
+    Returns:
+        Key-moment dictionaries sorted by payoff time.
+    """
+    raw = [
+        measurement
+        for measurement in measurements
+        if measurement.get("type") == "moment"
+    ]
+    moments = normalize_key_moments(raw)
+    moments.sort(key=lambda item: float(item["payoff"]))
+    return moments[:limit]
+
+
+def _extract_arcs(
+    measurements: Sequence[Mapping[str, Any]],
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Extract deterministic protected arcs from an index.
+
+    Args:
+        measurements: Index measurements of type ``arc``.
+        limit: Maximum number of arcs to return.
+
+    Returns:
+        Arc dictionaries sorted by descending score then setup start.
+    """
+    raw = [
+        measurement
+        for measurement in measurements
+        if measurement.get("type") == "arc"
+    ]
+    arcs = normalize_arcs(raw)
+    arcs.sort(
+        key=lambda item: (-float(item.get("score") or 0.0), float(item["setup_start"]))
+    )
+    return arcs[:limit]
+
+
 def _shot_ranges_from_scenes(
     scenes: Sequence[Mapping[str, Any]],
     cuts: Sequence[float],
@@ -330,6 +385,8 @@ def condense_index(
         duration_seconds,
     )
     impact_events = _extract_impact_events(measurements, MAX_IMPACT_EVENTS)
+    key_moments = _extract_key_moments(measurements, MAX_KEY_MOMENTS)
+    arcs = _extract_arcs(measurements, MAX_ARCS)
     condensed: dict[str, Any] = {
         "video_id": str(video.get("video_id") or ""),
         "duration_seconds": _round(duration_seconds),
@@ -343,12 +400,16 @@ def condense_index(
         "hard_cuts": cuts[:max_cuts],
         "transitions": transitions[:max_cuts],
         "top_motion_windows": motion_windows[:max_motion_windows],
+        "key_moments": key_moments,
+        "arcs": arcs,
         "impact_events": impact_events,
         "shot_ranges": shot_ranges[:max_shot_ranges],
         "counts": {
             "hard_cuts": len(cuts),
             "transitions": len(transitions),
             "motion_windows": len(motion_windows),
+            "key_moments": len(key_moments),
+            "arcs": len(arcs),
             "impact_events": len(impact_events),
             "shot_ranges": len(shot_ranges),
         },
@@ -1072,6 +1133,8 @@ def build_planner_prompt(
     size = dict(evidence.get("size") or {})
     aspect = size.get("aspect_ratio") or "unknown"
     window = dict(music.get("window") or {})
+    arcs = list(evidence.get("arcs") or [])
+    key_moments = list(evidence.get("key_moments") or [])
     impact_events = list(evidence.get("impact_events") or [])
     music_prompt = {
         "window": window,
@@ -1094,7 +1157,14 @@ def build_planner_prompt(
         "STYLE BRIEF:",
         brief.strip(),
         "",
-        "IMPACT EVENTS (deterministic, highest score first; these are the primary kill/hit anchors):",
+        "PROTECTED ARCS (deterministic scene/moment windows; setup_start through reaction_end;",
+        "the payoff is the sync point and the whole arc must stay readable):",
+        json.dumps(arcs, indent=2, sort_keys=True),
+        "",
+        "KEY MOMENTS (deterministic individual payoff peaks; arcs are merged from these):",
+        json.dumps(key_moments, indent=2, sort_keys=True),
+        "",
+        "LEGACY IMPACT EVENTS (back-compat only; NOT the editor source of truth):",
         json.dumps(impact_events, indent=2, sort_keys=True),
         "",
         "CONDENSED VEI EVIDENCE (deterministic measurements):",
@@ -1119,18 +1189,20 @@ def build_planner_prompt(
         '   example "clip01"). Never use a file path, filename, URI or extension as asset_id.',
         '9. "color_grade" effect params MUST include numeric "exposure", "contrast" and "saturation".',
         '10. "chromatic_aberration" effect params MUST include numeric "amount".',
-        "11. IMPACT SYNC: each used gunshot_impact must land within one frame of a supplied beat.",
-        "    Trim the source window backward from the impact so the hit frame sits on the beat.",
-        "12. Prefer impact_events over motion windows for cut points. ace_banner is aftermath, not the",
-        "    kill sync point; never make an ACE-only finale without covering prior impact events.",
-        "13. SPEED: use keyframed ramps into kills (approach ~1.1-1.3x, slow ~0.4-0.7x around the",
-        "    impact, then 1x). NEVER use speed > 1.3 on kill/ACE-key moments.",
-        "14. FLASH: only on a drop/impact, at most 1-2 frames or a very short decay, and it must not",
-        "    fully wash the kill frame (cap opacity/duration).",
-        "15. ZOOM PUNCH / SHAKE: use transform keyframes on impacts (for example scale 1 -> 1.05 -> 1",
+        "11. ARC COMPLETENESS: include each selected arc from setup_start through reaction_end in a",
+        "    single video layer. Never cut away mid-arc or start a cut at the payoff.",
+        "12. PROTECTED WINDOWS: no cut or layer boundary may fall strictly inside a protected arc",
+        "    on the timeline. Prefer arcs/key_moments over legacy impact_events for cut decisions.",
+        "13. SPEED: never exceed 1.0x inside a protected arc; do not speed up through action.",
+        "14. MUSIC SYNC: align the arc payoff to a beat/kick/downbeat by shifting the music",
+        "    source_in or the clip placement. NEVER shorten or trim an arc source range to force a",
+        "    beat. If no small shift works, keep the arc intact and drop beat-sync for that payoff.",
+        "15. FLASH: only on a drop/payoff, at most 1-2 frames or a very short decay, and it must not",
+        "    fully wash the payoff frame (cap opacity/duration).",
+        "16. ZOOM PUNCH / SHAKE: use transform keyframes on payoffs (for example scale 1 -> 1.05 -> 1",
         "    with a small x/y shake), not on unrelated shots.",
-        "16. MUSIC/AUDIO: set the music layer source_in to the music_window.start. Every game-audio",
-        "    slice must match its video layer source_in/source_out range.",
+        "17. MUSIC/AUDIO: set the music layer source_in from the music window (a small shift is",
+        "    allowed for payoff sync). Every source-audio slice must match its video layer range.",
     ]
     if vision_hints:
         lines.extend(
@@ -1531,26 +1603,27 @@ def validate_plan_structure(
     max_speed_on_impact: float = MAX_SPEED_ON_IMPACT,
     min_impacts: int | None = None,
 ) -> list[str]:
-    """Validate editing-grammar constraints that JSON schema checks cannot express.
+    """Validate generic editing-grammar constraints that JSON schema cannot express.
 
-    The helper rejects plans that speed-ramp through an impact/ACE-key source window
-    above ``max_speed_on_impact`` and plans that fail to cover the strongest
-    deterministic kill events when the source has video layers with finite ranges.
+    The helper protects deterministic arcs and key moments: selected arcs must stay
+    complete from setup through reaction, cuts may not fall strictly inside a
+    protected arc on the timeline, and speed may not exceed ``1.0`` inside an arc.
+    Legacy ``impact_events`` are never required as the editor source of truth.
 
     Args:
         plan: Parsed VCE edit plan.
-        evidence: Condensed VEI evidence containing ``impact_events``.
+        evidence: Condensed VEI evidence containing ``arcs`` and/or ``key_moments``.
         music: Optional music analysis (currently used to tolerate an empty window).
-        max_speed_on_impact: Maximum permitted speed for impact-overlapping video layers.
-        min_impacts: Required number of covered kill events. Defaults to
-            ``min(2, number of kill events)`` when kill events exist.
+        max_speed_on_impact: Legacy fallback speed cap for impact-overlap layers when
+            no arcs/key moments are available.
+        min_impacts: Deprecated and ignored; kept for call-site compatibility.
 
     Returns:
         A list of human-readable structural validation errors; empty when valid.
     """
-    del music  # Reserved for future music-window grammar checks.
+    del music, min_impacts
     events = _event_records(evidence)
-    kills = _kill_event_records(events)
+    arcs = normalize_arcs(evidence.get("arcs") or evidence.get("key_moments") or [])
     source_layers = [
         layer
         for layer in _plan_layers(plan)
@@ -1568,47 +1641,63 @@ def validate_plan_structure(
             errors.append(
                 f"opening clip {opening_layer.get('id')!r} uses speed {opening_speed:.3f} > 1.0; "
                 "the first/establishing clip must be <=1.0x (prefer 0.85-1.0 slow-mo into "
-                "the first impact)"
+                "the first payoff)"
             )
 
-    for layer in source_layers:
-        source_range = _source_layer_range(layer)
-        if source_range is None:
-            continue
-        source_in, source_out = source_range
-        speed = _layer_speed(layer)
-        overlapping = [
-            event
-            for event in events
-            if source_in - 1e-6 <= float(event["t"]) <= source_out + 1e-6
-        ]
-        if overlapping and speed > max_speed_on_impact + 1e-9:
-            event = min(overlapping, key=lambda item: abs(float(item["t"]) - source_in))
-            errors.append(
-                f"layer {layer.get('id')!r} uses speed {speed:.3f} > "
-                f"{max_speed_on_impact:.3f} over {event['kind']} at {event['t']}s "
-                f"(source {source_in}-{source_out}s)"
+    if arcs and source_layers:
+        report = check_arcs(plan, arcs)
+        for detail in report["arcs"]:
+            window_label = (
+                f"arc {detail['index']} [{detail['setup_start']:.3f}, "
+                f"{detail['reaction_end']:.3f}]s"
             )
-
-    if kills and source_layers:
-        strongest = kills[:3]
-        covered = {
-            float(event["t"])
-            for event in strongest
-            if any(
-                (source_range := _source_layer_range(layer)) is not None
-                and _range_contains(source_range, float(event["t"]))
-                for layer in source_layers
-            )
-        }
-        required = min_impacts if min_impacts is not None else min(2, len(strongest))
-        if len(covered) < required:
-            errors.append(
-                "insufficient impact coverage: "
-                f"covered {len(covered)} of {len(strongest)} top kill events, "
-                f"required {required}; top kill events are "
-                + ", ".join(f"{event['kind']}@{event['t']}s" for event in strongest)
-            )
+            if not detail["complete"]:
+                errors.append(
+                    f"{window_label} is not fully covered; include setup_start through "
+                    "reaction_end in a single video layer instead of cutting mid-arc"
+                )
+            if detail["cuts_inside"]:
+                errors.append(
+                    f"{window_label} has cut/layer boundaries inside the protected window at "
+                    + ", ".join(f"{value:.3f}s" for value in detail["cuts_inside"])
+                )
+        for layer in source_layers:
+            source_range = _source_layer_range(layer)
+            if source_range is None:
+                continue
+            source_in, source_out = source_range
+            overlapping = [
+                arc
+                for arc in arcs
+                if source_in - 1e-6 <= float(arc["reaction_end"])
+                and float(arc["setup_start"]) <= source_out + 1e-6
+            ]
+            if overlapping and _layer_speed(layer) > 1.0 + 1e-9:
+                arc = overlapping[0]
+                errors.append(
+                    f"layer {layer.get('id')!r} uses speed {_layer_speed(layer):.3f} > 1.0 "
+                    f"inside protected arc [{float(arc['setup_start']):.3f}, "
+                    f"{float(arc['reaction_end']):.3f}]s; never speed up through the action"
+                )
+    elif source_layers:
+        for layer in source_layers:
+            source_range = _source_layer_range(layer)
+            if source_range is None:
+                continue
+            source_in, source_out = source_range
+            speed = _layer_speed(layer)
+            overlapping = [
+                event
+                for event in events
+                if source_in - 1e-6 <= float(event["t"]) <= source_out + 1e-6
+            ]
+            if overlapping and speed > max_speed_on_impact + 1e-9:
+                event = min(overlapping, key=lambda item: abs(float(item["t"]) - source_in))
+                errors.append(
+                    f"layer {layer.get('id')!r} uses speed {speed:.3f} > "
+                    f"{max_speed_on_impact:.3f} over {event['kind']} at {event['t']}s "
+                    f"(source {source_in}-{source_out}s)"
+                )
     return errors
 
 
@@ -1776,8 +1865,8 @@ def _validation_repair_prompt(
             "  never a file path, filename, URI or extension.",
             '- Every "color_grade" effect params object must include "exposure", "contrast" and',
             '  "saturation". Every "chromatic_aberration" params object must include "amount".',
-            "- Never use speed > 1.3 on a video layer whose source range contains an impact or ACE event.",
-            "- Cover the strongest gunshot_impact/kill_feed events from the evidence before an ACE outro.",
+            "- Keep speed <= 1.0 on every video layer whose source range overlaps a protected arc.",
+            "- Keep every selected arc complete from setup_start through reaction_end; never cut mid-arc.",
             "",
             "Previous plan JSON:",
             json.dumps(dict(plan), indent=2),
@@ -1811,10 +1900,10 @@ def _verifier_repair_prompt(
             json.dumps(dict(report), indent=2, sort_keys=True),
             "",
             "REPAIR REQUIREMENTS:",
-            "- Put each used gunshot_impact on a supplied beat; trim backward from the impact.",
-            "- Prefer impact_events over motion; do not use ace_banner as a substitute for prior kills.",
-            "- Keep speed <= 1.3 on kill/ACE-key source ranges; slow into impacts instead of speeding up.",
-            "- Use flash only briefly on impacts and never wash the kill frame.",
+            "- Include every selected arc from setup_start through reaction_end; no cut may land inside a protected arc.",
+            "- Align arc payoffs to beats by shifting music source_in or clip placement; never trim an arc to force a beat.",
+            "- Keep speed <= 1.0 inside protected arcs; never speed up through the action.",
+            "- Use flash only briefly on a payoff and never wash the payoff frame.",
             "- Keep the music layer source_in equal to the selected music window start.",
             "- Make game-audio slices match their video layer source_in/source_out ranges.",
             "",
@@ -1975,6 +2064,7 @@ def generate_edit_plan(
             render_path,
             events=evidence.get("impact_events"),
             beats=music.get("beats"),
+            arcs=evidence.get("arcs") or evidence.get("key_moments"),
         )
         repair_attempts = 0
         max_attempts = max(0, min(int(max_repair), 2))
@@ -2006,6 +2096,7 @@ def generate_edit_plan(
                 render_path,
                 events=evidence.get("impact_events"),
                 beats=music.get("beats"),
+                arcs=evidence.get("arcs") or evidence.get("key_moments"),
             )
         if not bool(verification.get("passed")):
             raise EditPlanValidationError(

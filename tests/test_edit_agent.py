@@ -108,7 +108,7 @@ def test_toolbox_flash_never_covers_a_kill_frame(tmp_path: Path) -> None:
         {"src_in": 0.8, "src_out": 1.2, "at": 0.8},
     )["ok"]
     rejected = toolbox.dispatch("add_flash", {"t": 1.0})
-    assert "cover a kill frame" in rejected["error"]
+    assert "cover a payoff frame" in rejected["error"]
 
 
 def test_agent_executes_tools_and_finalizes_plan(tmp_path: Path) -> None:
@@ -194,3 +194,67 @@ def test_agent_prompt_contains_existing_planner_contract(tmp_path: Path) -> None
     assert "MUSIC WINDOW AND BEATS" in prompt
     assert "The first/opening video clip must have speed <= 1.0" in prompt
     assert "ace_banner" in prompt
+
+
+def _arc_evidence() -> dict[str, Any]:
+    evidence = _evidence()
+    evidence["arcs"] = [
+        {
+            "setup_start": 2.0,
+            "payoff": 3.0,
+            "reaction_end": 3.4,
+            "payoffs": [3.0],
+            "score": 0.9,
+        }
+    ]
+    evidence["key_moments"] = [
+        {
+            "setup_start": 2.0,
+            "payoff": 3.0,
+            "reaction_end": 3.4,
+            "score": 0.9,
+        }
+    ]
+    return evidence
+
+
+def _arc_toolbox(tmp_path: Path) -> EditToolbox:
+    return EditToolbox(
+        _arc_evidence(),
+        _music(),
+        video_path=tmp_path / "clip.mp4",
+        music_path=tmp_path / "song.wav",
+        duration=4.0,
+    )
+
+
+def test_toolbox_exposes_arcs_and_rejects_cut_inside_arc(tmp_path: Path) -> None:
+    toolbox = _arc_toolbox(tmp_path)
+    arcs = toolbox.dispatch("get_arcs", {})
+    assert arcs["count"] == 1
+    assert arcs["arcs"][0]["payoff"] == 3.0
+    assert toolbox.dispatch(
+        "add_cut",
+        {"src_in": 0.1, "src_out": 0.8, "at": 0.0},
+    )["ok"]
+    rejected = toolbox.dispatch(
+        "add_cut",
+        {"src_in": 2.5, "src_out": 3.5, "at": 0.7},
+    )
+    assert "split protected arc" in rejected["error"]
+
+
+def test_toolbox_shifts_arc_payoff_to_beat_without_trimming(tmp_path: Path) -> None:
+    toolbox = _arc_toolbox(tmp_path)
+    result = toolbox.dispatch(
+        "add_cut",
+        {"src_in": 1.9, "src_out": 3.5, "at": 1.0, "speed": 1.0},
+    )
+    assert result["ok"]
+    assert result["beat_sync"]["beat_sync"] == "shifted_clip"
+    assert result["layer"]["source_in"] == 1.9
+    assert result["layer"]["source_out"] == 3.5
+    assert result["layer"]["in"] == 0.9
+    report = toolbox.dispatch("verify", {})
+    assert report["metrics"]["arcs_complete"] is True
+    assert report["metrics"]["no_cuts_inside_arcs"] is True

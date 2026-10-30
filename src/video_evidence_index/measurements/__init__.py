@@ -8,8 +8,12 @@ from video_evidence_index.measurements.engine import FastMeasurementEngine
 from video_evidence_index.measurements.events import EventMeasurer
 from video_evidence_index.measurements.keyframes import KeyframeMeasurer
 from video_evidence_index.measurements.metadata import MetadataMeasurer
+from video_evidence_index.measurements.moments import MomentMeasurer
 from video_evidence_index.measurements.motion import MotionMeasurer
-from video_evidence_index.measurements.runner import DeterministicMeasurementRunner, StubMeasurementRunner
+from video_evidence_index.measurements.runner import (
+    DeterministicMeasurementRunner,
+    StubMeasurementRunner,
+)
 from video_evidence_index.measurements.saliency import SaliencyMeasurer
 
 __all__ = [
@@ -22,6 +26,7 @@ __all__ = [
     "KeyframeMeasurer",
     "MeasurementRunner",
     "MetadataMeasurer",
+    "MomentMeasurer",
     "MotionMeasurer",
     "SaliencyMeasurer",
     "StubMeasurementRunner",

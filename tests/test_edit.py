@@ -242,11 +242,21 @@ def _video_layer(
     }
 
 
-def test_validate_plan_structure_rejects_impact_speed_and_missing_coverage() -> None:
+def _arc(setup_start: float, payoff: float, reaction_end: float) -> dict[str, Any]:
+    """Build a minimal deterministic protected arc for structural tests."""
+    return {
+        "setup_start": setup_start,
+        "payoff": payoff,
+        "reaction_end": reaction_end,
+        "score": 0.9,
+    }
+
+
+def test_validate_plan_structure_rejects_fast_arc_and_missing_arc_coverage() -> None:
     evidence = {
-        "impact_events": [
-            {"t": 4.9, "kind": "gunshot_impact", "score": 0.9},
-            {"t": 6.0, "kind": "gunshot_impact", "score": 0.8},
+        "arcs": [
+            _arc(4.2, 4.9, 5.3),
+            _arc(5.7, 6.0, 6.3),
         ]
     }
     plan = {
@@ -254,47 +264,52 @@ def test_validate_plan_structure_rejects_impact_speed_and_missing_coverage() -> 
     }
     errors = validate_plan_structure(plan, evidence)
     assert any("speed" in error for error in errors)
-    assert any("impact coverage" in error for error in errors)
+    assert any("not fully covered" in error for error in errors)
 
 
-def test_validate_plan_structure_accepts_impact_cover_with_capped_speed() -> None:
+def test_validate_plan_structure_accepts_complete_arcs_with_capped_speed() -> None:
     evidence = {
-        "impact_events": [
-            {"t": 4.9, "kind": "gunshot_impact", "score": 0.9},
-            {"t": 6.0, "kind": "gunshot_impact", "score": 0.8},
+        "arcs": [
+            _arc(4.2, 4.9, 5.3),
+            _arc(5.7, 6.0, 6.3),
         ]
     }
     plan = {
         "layers": [
-            _video_layer("hit_one", 4.3, 5.3),
-            _video_layer("hit_two", 5.6, 6.4, speed=1.3),
+            _video_layer("moment_one", 4.1, 5.4),
+            _video_layer("moment_two", 5.6, 6.4),
         ]
     }
+    plan["layers"][1]["in"] = 1.3
+    plan["layers"][1]["out"] = 2.1
     assert validate_plan_structure(plan, evidence) == []
 
 
 def test_validate_plan_structure_rejects_fast_opening_clip() -> None:
-    evidence = {
-        "impact_events": [
-            {"t": 4.9, "kind": "gunshot_impact", "score": 0.9},
-            {"t": 6.0, "kind": "gunshot_impact", "score": 0.8},
-        ]
-    }
+    evidence = {"arcs": [_arc(4.2, 4.9, 5.3)]}
     plan = {
         "layers": [
             _video_layer("opening", 0.0, 2.0, speed=1.2),
-            _video_layer("hit_one", 4.3, 5.3),
-            _video_layer("hit_two", 5.6, 6.4),
+            _video_layer("moment_one", 4.1, 5.4),
         ]
     }
     errors = validate_plan_structure(plan, evidence)
     assert any("opening clip" in error and "<=1.0x" in error for error in errors)
 
 
-def test_planner_prompt_includes_impact_events_and_editing_grammar() -> None:
+def test_planner_prompt_includes_arcs_and_editing_grammar() -> None:
     prompt = planner_module.build_planner_prompt(
         {
             "size": {"aspect_ratio": "16:9"},
+            "arcs": [_arc(3.8, 4.899, 5.4)],
+            "key_moments": [
+                {
+                    "setup_start": 3.8,
+                    "payoff": 4.899,
+                    "reaction_end": 5.4,
+                    "score": 0.9,
+                }
+            ],
             "impact_events": [{"t": 4.899, "kind": "gunshot_impact", "score": 0.9}],
         },
         "Brief.",
@@ -309,12 +324,13 @@ def test_planner_prompt_includes_impact_events_and_editing_grammar() -> None:
         "compact",
         8.0,
     )
-    assert "IMPACT EVENTS" in prompt
-    assert '"t": 4.899' in prompt
-    assert "Trim the source window backward from the impact" in prompt
-    assert "ace_banner is aftermath" in prompt
-    assert "NEVER use speed > 1.3" in prompt
-    assert "music_window.start" in prompt
+    assert "PROTECTED ARCS" in prompt
+    assert "KEY MOMENTS" in prompt
+    assert '"payoff": 4.899' in prompt
+    assert "NEVER shorten or trim an arc" in prompt
+    assert "Prefer arcs/key_moments over legacy impact_events" in prompt
+    assert "never exceed 1.0x inside a protected arc" in prompt
+    assert "music layer source_in" in prompt
     assert '"alternate_tempo_bpm": 64.6' in prompt
     assert '"subdivision_beats"' in prompt
 
